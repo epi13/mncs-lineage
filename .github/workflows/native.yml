@@ -82,9 +82,9 @@ jobs:
         run: |
           bin/mncs-lineage test
           if ! bin/mncs-lineage check; then
-            find artifacts -name result.json -print -exec jq -c '[.backend.name,.status,.cases|length]' {} \;
+            find artifacts -name result.json -print -exec jq -c '[.backend.name,.status,(.cases|length),.unresolved_reasons,.cases[0]]' {} \;
             for backend in mncs-research-bytecode mncs-portable-wasm-mvp mncs-c11 mncs-llvm-ir mncs-cranelift; do
-              "$MNCS_BIN" experiment run language/specialist-lineage.mncs --backend "$backend" --corpus examples/execution/specialist-lineage-corpus.json --output-dir "diagnostics/$backend" | jq -c '{backend,status,cases}'
+              env -i PATH=/usr/bin:/bin "$MNCS_BIN" experiment run language/specialist-lineage.mncs --backend "$backend" --corpus examples/execution/specialist-lineage-corpus.json --output-dir "diagnostics/$backend" | jq -c '{backend,status,cases}'
             done
             exit 1
           fi

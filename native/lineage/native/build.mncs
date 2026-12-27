@@ -21,7 +21,8 @@ fn invoke(ctx: ApplicationContext, args: [[byte; up_to 1024]; up_to 256]) -> (re
 {
     let request: ProcessRequest = ProcessRequest {
         program: ctx.argv[0], current_dir: ctx.current_dir, argv: args, argv_count: args.len,
-        environment: [], environment_count: 0, resources: ProcessResourceEnvelope {
+        // Resolve C toolchain helpers only in /usr/bin and /bin.
+        environment: [proc.EnvironmentEntry { key: [80,65,84,72], value: [47,117,115,114,47,98,105,110,58,47,98,105,110] }], environment_count: 1, resources: ProcessResourceEnvelope {
             memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
         stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
         stdout_limit: 4194304, stderr_limit: 4096, deadline_ms: 120000

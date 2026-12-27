@@ -1,0 +1,3 @@
+bin/mncs-lineage text eol=lf
+*.mncs text eol=lf
+*.json text eol=lf
