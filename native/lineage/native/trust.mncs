@@ -71,7 +71,7 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
         trusted_signers: signers[0..report.trusted_signers.len], trust_evaluation_digest: sp.hash(capture.stdout),
         verification_basis: [109,110,99,115,45,118,97,108,105,100,97,116,111,114,45,114,115,58,116,114,117,115,116,45,101,118,97,108,117,97,116,101,47,48,46,50] };
     let trust: sp.Trust = sp.Trust { authenticated: true, proposer: roles.p, evaluator: roles.e, promoter: roles.a, summary: summary };
-    let identity: [byte; up_to 71] = sp.process(context.argv[1],context.argv[2],trust);
+    let identity: [byte; up_to 71] = sp.process(context.argv[1],context.argv[2],trust,true);
     if identity.len != 71 { return app.failure([115,112,101,99,105,97,108,105,115,116,32,97,117,116,104,111,114,105,116,121,32,111,114,32,99,97,110,100,105,100,97,116,101,32,109,105,115,109,97,116,99,104],1); }
     return app.success(identity);
 }

@@ -161,9 +161,8 @@ jobs:
       - name: Verify native policies and specialist generation on Windows
         working-directory: lineage
         run: |
-          New-Item -ItemType Directory -Path artifacts
           ../bootstrap/target/debug/mncs.exe run-launcher bin/mncs-lineage test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ../bootstrap/target/debug/mncs.exe run-launcher bin/mncs-lineage specialist examples/specialist/g2.json artifacts/g2.json
+          $identity = ../bootstrap/target/debug/mncs.exe run-launcher bin/mncs-lineage specialist examples/specialist/g2.json --identity
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Content -Raw artifacts/g2.json | ConvertFrom-Json).status -ne 'HOLD_UNKNOWN') { exit 1 }
+          if ($identity -cne 'sha256:33f893ac997516291d280a21ed05ea4460e3955023f5a4593ccc4add8829db6f') { exit 1 }

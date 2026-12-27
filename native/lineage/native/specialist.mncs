@@ -133,7 +133,7 @@ fn inheritance(a: Artifact, parent: Parent) -> (result: Inheritance)
     return Inheritance { parent_model_identity: parent.model_identity, historical_evidence_is_current: false,
         artifacts: all.entries[0..all.count], negative_memory: entries[0..a.negative_memory.len] };
 }
-fn process(path: [byte; up_to 1024], destination: [byte; up_to 1024], trust: Trust) -> (result: [byte; up_to 71])
+fn process(path: [byte; up_to 1024], destination: [byte; up_to 1024], trust: Trust, publish: bool) -> (result: [byte; up_to 71])
     capability records
     effect structured_read authorized_by records
     effect structured_write authorized_by records
@@ -190,6 +190,7 @@ fn process(path: [byte; up_to 1024], destination: [byte; up_to 1024], trust: Tru
     let identity: [byte; up_to 71] = digest(base.data);
     let final_doc: ids.Stream = ids.put(ids.put(extend(base.data, [44,34,114,101,99,111,114,100,95,105,100,101,110,116,105,116,121,34,58,34]),identity),[34,125]);
     if !final_doc.complete { return []; }
+    if !publish { return identity; }
     if structured_publish(destination,[109,110,99,115,45,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,47,48,46,49],final_doc.parts[0..final_doc.count],[]) == 0 { return []; }
     return identity;
 }
@@ -221,7 +222,7 @@ fn main(context: ApplicationContext) -> (result: ApplicationExit)
     effect sha256_digest authorized_by records
 {
     if context.argv_count != 2 { return app.failure([114,101,113,117,101,115,116,32,97,110,100,32,100,101,115,116,105,110,97,116,105,111,110,32,114,101,113,117,105,114,101,100],2); }
-    let identity: [byte; up_to 71] = process(context.argv[0],context.argv[1],declared());
+    let identity: [byte; up_to 71] = process(context.argv[0],context.argv[1],declared(),context.argv[1] != [45,45,105,100,101,110,116,105,116,121]);
     if identity.len != 71 { return app.failure([105,110,118,97,108,105,100,32,115,112,101,99,105,97,108,105,115,116,32,114,101,113,117,101,115,116],1); }
     return app.success(identity);
 }

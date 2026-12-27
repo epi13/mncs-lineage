@@ -296,3 +296,12 @@ See [Research questions](docs/RESEARCH_QUESTIONS.md) and [Roadmap](docs/ROADMAP.
 ## License
 
 No license has been selected in this seed PR. Add one deliberately before treating the repository as reusable outside its current research context.
+
+### Windows verification
+
+Use `mncs.exe run-launcher bin/mncs-lineage specialist examples/specialist/g2.json --identity`
+to compute the canonical record identity without publishing a file. Windows CI
+checks that identity and runs the native policy suite. The pinned Gen-10
+runtime cannot sync a Windows directory after atomic replacement. A failed
+publication can therefore leave a file on disk. Treat it as uncommitted.
+Linux CI verifies durable publication, audit, trust and Forge operations.
