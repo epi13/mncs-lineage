@@ -1,5 +1,3 @@
-__pycache__/
 artifacts/
+.worktrees/
 .joern-agent/
-.pytest_cache/
-.ruff_cache/

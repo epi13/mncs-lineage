@@ -1,0 +1,416 @@
+mncs 0.19;
+module lineage.native.build;
+use lineage.native.specialist as sp;
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.std.byte_writer.v1 as out;
+use mncs.test.identity_pages as ids;
+
+record Clause { id: [byte; up_to 128] }
+record Function { name: [byte; up_to 128], contracts: [Clause; up_to 32] }
+record Program { module: [byte; up_to 128], functions: [Function; up_to 32] }
+record Semantics { json: [[byte; up_to 4096]; up_to 1024] }
+record Obligation { status: [byte; up_to 32] }
+record Gate { obligations: [Obligation; up_to 128] }
+record Binding { digest: [byte; up_to 64], labels: [[byte; up_to 256]; 128], count: u64 }
+record Document { stream: ids.Stream, binding: Binding, index: u64 }
+
+fn invoke(ctx: ApplicationContext, args: [[byte; up_to 1024]; up_to 256]) -> (result: ProcessCapture)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let request: ProcessRequest = ProcessRequest {
+        program: ctx.argv[0], current_dir: ctx.current_dir, argv: args, argv_count: args.len,
+        environment: [], environment_count: 0, resources: ProcessResourceEnvelope {
+            memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 4194304, stderr_limit: 4096, deadline_ms: 120000
+    };
+    return process_run(request);
+}
+
+// Short-lived Gen-10 children can exit before provider readiness. Require
+// an observed zero exit, complete streams and a typed receipt at each site.
+fn clean(r: ProcessCapture) -> (result: bool) {
+    return r.has_exit_code && r.exit_code == 0 && r.stdout.len > 0 && !r.timed_out &&
+        !r.stdout_truncated && !r.stderr_truncated;
+}
+
+fn blank() -> (result: Binding) {
+    let empty: [byte; up_to 256] = [];
+    return Binding { digest: [], labels: [empty;128], count: 0 };
+}
+
+fn claims(doc: Document, f: Function) -> (result: Document) {
+    iterate j over f.contracts carrying current: Document = doc {
+        if current.binding.count >= 128 { return Document { ..current, index: 999 }; }
+        let id: [byte; up_to 128] = f.contracts[j].id;
+        let label: ByteWriter = out.append(out.append(out.append(out.open(), f.name), [58,58]), id);
+        let bound: Binding = Binding { ..current.binding, labels: replace(current.binding.labels, current.binding.count,
+            label.bytes[0..label.len]), count: current.binding.count + 1 };
+        let prefix: [byte; up_to 4096] = [123,34,97,114,116,105,102,97,99,116,34,58,110,117,108,108,44,34,112,114,111,112,101,114,116,121,34,58,34];
+        let sep: [byte; up_to 4096] = [44];
+        let empty: [byte; up_to 4096] = [];
+        let head: ids.Stream = ids.put(ids.put(current.stream, select(j == 0, empty, sep)), prefix);
+        let next_stream: ids.Stream = ids.put(ids.put(head, id), [34,44,34,115,116,97,116,117,115,34,58,34,116,101,115,116,101,100,34,44,34,118,101,114,105,102,105,101,114,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,100,101,116,101,114,109,105,110,105,115,116,105,99,45,99,111,114,112,117,115,45,118,101,114,105,102,105,101,114,58,118,49,34,125]);
+        next current = Document { ..current, binding: bound, stream: next_stream };
+    }
+    return Document { ..current, index: current.index + 1 };
+}
+
+// Splice only empty evidence arrays in the canonical compiler serialization.
+// Carry a partial marker over a page boundary and reject shape changes.
+record Scan { doc: Document, matched: u64 }
+record Hits { positions: [u64; 32], count: u64, matched: u64 }
+fn feed(state: Scan, page: [byte; up_to 4096], program: Program) -> (result: Scan) {
+    let marker: [byte; 13] = [34,101,118,105,100,101,110,99,101,34,58,91,93];
+    let initial: Hits = Hits { positions: [0; 32], count: 0, matched: state.matched };
+    iterate i over page carrying acc: Hits = initial {
+        let n: u64 = select(page[i] == marker[acc.matched], acc.matched + 1, select(page[i] == 34, 1, 0));
+        if acc.count == 32 { return Scan { ..state, doc: Document { ..state.doc, index: 999 } }; }
+        next acc = Hits { positions: replace(acc.positions, acc.count, i), count: acc.count + select(n == 13,1,0), matched: select(n == 13,0,n) };
+    }
+    iterate j over acc.positions[0..acc.count] carrying doc: Document = state.doc {
+        if doc.index >= program.functions.len { return Scan { ..state, doc: Document { ..doc, index: 999 } }; }
+        let start: u64 = select(j == 0, 0, acc.positions[select(j == 0, 0, j -% 1)]);
+        let before: Document = Document { ..doc, stream: ids.put(doc.stream, page[start..acc.positions[j]]) };
+        next doc = claims(before, program.functions[doc.index]);
+    }
+    let start: u64 = select(acc.count == 0, 0, acc.positions[select(acc.count == 0, 0, acc.count -% 1)]);
+    return Scan { matched: acc.matched, doc: Document { ..doc, stream: ids.put(doc.stream, page[start..page.len]) } };
+}
+
+fn freeze(ctx: ApplicationContext, source: [byte; up_to 1024], folder: [byte; up_to 1024],
+          semantic: [byte; up_to 1024], target: [byte; up_to 1024]) -> (result: Binding)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let compiled: ProcessCapture = invoke(ctx, [[99,111,109,112,105,108,101], source, [45,45,101,109,105,116], [115,101,109,97,110,116,105,99], [45,45,111,117,116,112,117,116,45,100,105,114], folder, [45,45,113,117,105,101,116]]);
+    if !clean(compiled) { return blank(); }
+    let src: Semantics = structured_project(semantic, [48,46,51], [123,34,106,115,111,110,34,58,123,34,116,101,120,116,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    let program: Program = structured_decode(src.json, []);
+    if program.module != [108,105,110,101,97,103,101,46,115,121,110,116,104,101,116,105,99,46,103,48,46,118,49] || program.functions.len != 6 { return blank(); }
+    let init: Scan = Scan { doc: Document { binding: blank(), index: 0, stream: ids.empty() }, matched: 0 };
+    iterate i over src.json carrying state: Scan = init {
+        next state = feed(state, src.json[i], program);
+    }
+    let d: Document = state.doc;
+    if d.index != program.functions.len || !d.stream.complete || d.binding.count != 10 { return blank(); }
+    if structured_publish(target, [48,46,49], d.stream.parts[0..d.stream.count], []) == 0 { return blank(); }
+    if !validate(ctx, target) { return blank(); }
+    let report: ProcessCapture = invoke(ctx, [[111,98,108,105,103,97,116,105,111,110,115], target]);
+    if !clean(report) { return blank(); }
+    let gate: Gate = structured_decode(report.stdout, []);
+    if gate.obligations.len != d.binding.count { return blank(); }
+    iterate j over gate.obligations carrying valid: bool = true {
+        if gate.obligations[j].status != [80,65,83,83] { return blank(); }
+        next valid = valid;
+    }
+    return Binding { ..d.binding, digest: ids.hex(sha256_pages(d.stream.parts[0..d.stream.count])) };
+}
+
+fn validate(ctx: ApplicationContext, source: [byte; up_to 1024]) -> (result: bool)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let checked: ProcessCapture = invoke(ctx, [[118,97,108,105,100,97,116,101],source]);
+    if !clean(checked) { return false; }
+    let valid: bool = structured_decode(checked.stdout, [47,118,97,108,105,100]);
+    return valid;
+}
+record Case { case_id: [byte; up_to 128], expectation_met: bool, status: [byte; up_to 32], status_met: bool, step_bound_met: bool, effects_met: bool }
+record Backend { name: [byte; up_to 64] }
+record Result { identity: [byte; up_to 160], status: [byte; up_to 32], backend: Backend, cases: [Case; up_to 64] }
+record Experiment { backend: [byte; up_to 64], result_identity: [byte; up_to 160], result_sha256: [byte; up_to 64], status: [byte; up_to 32] }
+record Comparison { backend: [byte; up_to 64], baseline_backend: [byte; up_to 64], same_semantics: bool, same_hir: bool, bounded_behavior_agrees: bool, left: [byte; up_to 160], right: [byte; up_to 160] }
+record Agreement { schema_version: [byte; up_to 64], baseline_backend: [byte; up_to 64], comparisons: [Comparison; up_to 4], all_agree: bool }
+record Verdict { same_semantics: bool, same_hir: bool, bounded_behavior_agrees: bool, left: [byte; up_to 160], right: [byte; up_to 160] }
+record Run { experiments: [Experiment; 5], comparisons: [Comparison; 4], ok: bool }
+fn backend(i: u64) -> (result: [byte; up_to 64]) {
+    let names: [[byte; up_to 64];5] = [[109,110,99,115,45,114,101,115,101,97,114,99,104,45,98,121,116,101,99,111,100,101],[109,110,99,115,45,112,111,114,116,97,98,108,101,45,119,97,115,109,45,109,118,112],[109,110,99,115,45,99,49,49],[109,110,99,115,45,108,108,118,109,45,105,114],[109,110,99,115,45,99,114,97,110,101,108,105,102,116]];
+    return names[i];
+}
+fn join(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    return out.finish(out.append(out.append(out.open(), a), b));
+}
+fn folder(i: u64) -> (result: [byte; up_to 1024]) {
+    let name: [byte; up_to 64] = backend(i);
+    let path: ByteWriter = out.put(out.put_u64(out.append(out.open(), [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,101,120,112,101,114,105,109,101,110,116,45]),i),45);
+    return out.finish(out.append(path, name[5..name.len]));
+}
+fn manifest() -> (result: [byte; up_to 1024]) {
+    return [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,46,109,97,110,105,102,101,115,116,46,106,115,111,110];
+}
+fn corpus() -> (result: [byte; up_to 1024]) { return [101,120,97,109,112,108,101,115,47,101,120,101,99,117,116,105,111,110,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,45,99,111,114,112,117,115,46,106,115,111,110]; }
+
+fn accepted(r: Result, name: [byte; up_to 64], specialist: bool) -> (result: bool) {
+    if r.backend.name != name || r.cases.len != select(specialist,2,24) { return false; }
+    if r.status != [80,65,83,83] && !(specialist && r.status == [85,78,75,78,79,87,78]) { return false; }
+    iterate i over r.cases carrying ok: bool = true {
+        let c: Case = r.cases[i];
+        if !c.expectation_met || !c.status_met || !c.step_bound_met || !c.effects_met || c.status != [114,101,116,117,114,110,101,100] { return false; }
+        iterate j over r.cases carrying unique: bool = true {
+            if j < i && r.cases[j].case_id == c.case_id { return false; }
+            next unique = unique;
+        }
+        next ok = ok;
+    }
+    return true;
+}
+
+fn run(ctx: ApplicationContext) -> (result: Run)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let e: Experiment = Experiment { backend: [], result_identity: [], result_sha256: [], status: [] };
+    let v: Comparison = Comparison { backend: [], baseline_backend: [], same_semantics: false, same_hir: false, bounded_behavior_agrees: false, left: [], right: [] };
+    let bad: Run = Run { experiments: [e;5], comparisons: [v;4], ok: false };
+    iterate i up_to 5 carrying work: Run = bad {
+        let specialist: ProcessCapture = invoke(ctx, [[101,120,112,101,114,105,109,101,110,116],[114,117,110],[108,97,110,103,117,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,108,105,110,101,97,103,101,46,109,110,99,115],[45,45,98,97,99,107,101,110,100],backend(i),[45,45,99,111,114,112,117,115],[101,120,97,109,112,108,101,115,47,101,120,101,99,117,116,105,111,110,47,115,112,101,99,105,97,108,105,115,116,45,108,105,110,101,97,103,101,45,99,111,114,112,117,115,46,106,115,111,110],[45,45,111,117,116,112,117,116,45,100,105,114],join([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,47],backend(i))]);
+        if !clean(specialist) { return bad; }
+        let sr: Result = structured_decode(specialist.stdout, []);
+        if !accepted(sr, backend(i), true) { return bad; }
+        let reply: ProcessCapture = invoke(ctx, [[101,120,112,101,114,105,109,101,110,116],[114,117,110],manifest(),[45,45,98,97,99,107,101,110,100],backend(i),[45,45,99,111,114,112,117,115],corpus(),[45,45,111,117,116,112,117,116,45,100,105,114],folder(i)]);
+        if !clean(reply) { return bad; }
+        let r: Result = structured_decode(reply.stdout, []);
+        if !accepted(r, backend(i), false) { return bad; }
+        let last: u64 = reply.stdout.len - 1;
+        let tail: [byte; up_to 4096] = reply.stdout[last];
+        if tail[tail.len - 1] != 10 { return bad; }
+        let pages: ids.Stream = ids.put(ids.append(ids.empty(), reply.stdout[0..last]), tail[0..tail.len - 1]);
+        let item: Experiment = Experiment { backend: backend(i), result_identity: r.identity, result_sha256: ids.hex(sha256_pages(pages.parts[0..pages.count])), status: r.status };
+        next work = Run { ..work, experiments: replace(work.experiments, i, item) };
+    }
+    iterate j up_to 4 carrying proof: Run = work {
+        let capture: ProcessCapture = invoke(ctx, [[101,120,112,101,114,105,109,101,110,116],[99,111,109,112,97,114,101],join(folder(0),[47,114,101,115,117,108,116,46,106,115,111,110]),join(folder(j+1),[47,114,101,115,117,108,116,46,106,115,111,110])]);
+        if !clean(capture) { return bad; }
+        let verdict: Verdict = structured_decode(capture.stdout, []);
+        if !verdict.same_semantics || !verdict.same_hir || !verdict.bounded_behavior_agrees ||
+           verdict.left != work.experiments[0].result_identity || verdict.right != work.experiments[j+1].result_identity { return bad; }
+        let entry: Comparison = Comparison { backend: backend(j+1), baseline_backend: backend(0), same_semantics: true, same_hir: true, bounded_behavior_agrees: true, left: verdict.left, right: verdict.right };
+        next proof = Run { ..proof, comparisons: replace(proof.comparisons, j, entry) };
+    }
+    return Run { ..proof, ok: true };
+}
+record Diagnostic { code: [byte; up_to 32] }
+record Assessment { state: [byte; up_to 32] }
+record Probe { schema_version: [byte; up_to 64], assessed_records: u64, invalidated_records: u64,
+    reevaluation_required: bool, inherited_expectations_failing: [[byte; up_to 128]; up_to 64] }
+
+fn sources(ctx: ApplicationContext) -> (result: bool)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let names: [[byte; up_to 128]; 3] = [[108,97,110,103,117,97,103,101,47,108,105,110,101,97,103,101,45,99,111,114,101,46,109,110,99,115],[108,97,110,103,117,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,46,109,110,99,115],[108,97,110,103,117,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,108,105,110,101,97,103,101,46,109,110,99,115]];
+    iterate i over names carrying ok: bool = true {
+        if !validate(ctx, names[i]) { return false; }
+        next ok = ok;
+    }
+    let denied: ProcessCapture = invoke(ctx, [[118,97,108,105,100,97,116,101],[108,97,110,103,117,97,103,101,47,110,101,103,97,116,105,118,101,47,103,48,45,112,114,111,112,111,115,101,114,45,115,101,108,102,45,99,101,114,116,105,102,105,99,97,116,105,111,110,46,109,110,99,115]]);
+    if !denied.has_exit_code || denied.exit_code == 0 || denied.timed_out || denied.stdout_truncated || denied.stderr_truncated { return false; }
+    let diagnostics: [Diagnostic; up_to 64] = structured_decode(denied.stdout, []);
+    iterate j over diagnostics carrying found: bool = false {
+        next found = found || diagnostics[j].code == [77,78,69,49,51,52];
+    }
+    return found;
+}
+
+fn invalidation(ctx: ApplicationContext) -> (result: bool)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let variant: [byte; up_to 1024] = [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,118,97,114,105,97,110,116,46,109,97,110,105,102,101,115,116,46,106,115,111,110];
+    let bound: Binding = freeze(ctx, [108,97,110,103,117,97,103,101,47,118,97,114,105,97,110,116,115,47,103,48,45,114,111,108,108,98,97,99,107,45,104,111,108,100,115,45,111,110,45,109,105,115,115,105,110,103,45,97,114,116,105,102,97,99,116,46,109,110,99,115],
+        [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,99,111,109,112,105,108,101,100], [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,99,111,109,112,105,108,101,100,47,115,101,109,97,110,116,105,99,46,106,115,111,110], variant);
+    if bound.count != 10 { return false; }
+    let parent: ProcessCapture = invoke(ctx, [[101,118,105,100,101,110,99,101,45,109,97,110,105,102,101,115,116],manifest()]);
+    let file: [byte; up_to 1024] = [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,112,97,114,101,110,116,45,101,118,105,100,101,110,99,101,45,109,97,110,105,102,101,115,116,46,106,115,111,110];
+    if !clean(parent) { return false; }
+    if structured_publish(file, [48,46,50], parent.stdout, []) == 0 { return false; }
+    let assessment: ProcessCapture = invoke(ctx, [[101,118,105,100,101,110,99,101,45,99,104,101,99,107],file,variant]);
+    if !clean(assessment) { return false; }
+    let assessment_doc: ids.Stream = ids.put(ids.append(ids.put(ids.empty(), [123,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,47,97,115,115,101,115,115,109,101,110,116,47,49,34,44,34,114,101,112,111,114,116,115,34,58]),assessment.stdout),[125]);
+    if !assessment_doc.complete { return false; }
+    if structured_publish([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,101,118,105,100,101,110,99,101,45,97,115,115,101,115,115,109,101,110,116,46,106,115,111,110],[109,110,99,115,45,108,105,110,101,97,103,101,47,97,115,115,101,115,115,109,101,110,116,47,49],assessment_doc.parts[0..assessment_doc.count],[]) == 0 { return false; }
+    let rows: [Assessment; up_to 128] = structured_decode(assessment.stdout, []);
+    iterate i over rows carrying count: u64 = 0 {
+        if rows[i].state != [99,117,114,114,101,110,116] && rows[i].state != [115,116,97,108,101] { return false; }
+        next count = count + select(rows[i].state == [115,116,97,108,101],1,0);
+    }
+    if rows.len != 10 || count != 3 { return false; }
+    let changed: ProcessCapture = invoke(ctx, [[101,120,112,101,114,105,109,101,110,116],[114,117,110],variant,[45,45,98,97,99,107,101,110,100],backend(0),[45,45,99,111,114,112,117,115],corpus(),[45,45,111,117,116,112,117,116,45,100,105,114],[97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,101,120,112,101,114,105,109,101,110,116,45,112,97,114,101,110,116,45,99,111,114,112,117,115]]);
+    if !changed.has_exit_code || changed.exit_code != 1 || changed.timed_out || changed.stdout_truncated || changed.stderr_truncated { return false; }
+    let outcome: Result = structured_decode(changed.stdout, []);
+    if outcome.status != [70,65,73,76] || outcome.cases.len != 24 { return false; }
+    let missing: [byte; up_to 128] = [114,111,108,108,98,97,99,107,45,97,114,116,105,102,97,99,116,45,109,105,115,115,105,110,103,45,98,108,111,99,107,115,45,112,114,111,109,111,116,105,111,110];
+    iterate j over outcome.cases carrying failures: u64 = 0 {
+        let row: Case = outcome.cases[j];
+        if !row.status_met || !row.effects_met || !row.step_bound_met || row.status != [114,101,116,117,114,110,101,100] { return false; }
+        if !row.expectation_met && row.case_id != missing { return false; }
+        next failures = failures + select(row.expectation_met,0,1);
+    }
+    if failures != 1 { return false; }
+    let summary: Probe = Probe { schema_version: [109,110,99,115,45,108,105,110,101,97,103,101,47,101,118,105,100,101,110,99,101,45,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,48,46,49],
+        assessed_records: rows.len, invalidated_records: count, reevaluation_required: true, inherited_expectations_failing: [missing] };
+    let pages: [[byte; up_to 4096]; up_to 1024] = structured_encode(summary);
+    return structured_publish([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,105,110,118,97,108,105,100,97,116,105,111,110,45,112,114,111,98,101,47,112,114,111,98,101,45,115,117,109,109,97,114,121,46,106,115,111,110], summary.schema_version, pages, []) > 0;
+}
+record Toolchain { mncs_binary: [byte; up_to 1024], mncs_version: [byte; up_to 128], language_revision: [byte; up_to 64] }
+record Frozen { candidate_id: [byte; up_to 128], source_sha256: [byte; up_to 64], corpus_sha256: [byte; up_to 64], manifest_sha256: [byte; up_to 64] }
+record Evidence { verifier_id: [byte; up_to 128], status_class: [byte; up_to 32], discharged_contracts: [[byte; up_to 256]; up_to 128], remaining_unresolved_obligations: [[byte; up_to 128]; up_to 128] }
+record Canonical { data: [[byte; up_to 4096]; up_to 1024] }
+fn compact(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: Canonical)
+    capability records
+    effect structured_read authorized_by records
+{
+    let wrapped: ids.Stream = ids.put(ids.append(ids.put(ids.empty(), [123,34,100,97,116,97,34,58]), pages), [125]);
+    let result_doc: Canonical = structured_decode_project(wrapped.parts[0..wrapped.count], [], [123,34,100,97,116,97,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    return result_doc;
+}
+
+fn digest_at(bytes: [byte; up_to 4096], offset: u64) -> (result: [byte; up_to 64]) {
+    let empty: [byte;32] = [0;32];
+    let raw: [byte;32] = copy_span(empty, 0, bytes, offset, 32);
+    return ids.hex(raw);
+}
+
+fn publish(ctx: ApplicationContext, b: Binding, r: Run, hashes: [byte; up_to 4096]) -> (result: [byte; up_to 64])
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+{
+    let comparison: Agreement = Agreement { schema_version: [109,110,99,115,45,108,105,110,101,97,103,101,47,99,114,111,115,115,45,98,97,99,107,101,110,100,45,99,111,109,112,97,114,105,115,111,110,47,48,46,50],
+        baseline_backend: backend(0), comparisons: r.comparisons, all_agree: true };
+    let comparison_bytes: [[byte; up_to 4096]; up_to 1024] = structured_encode(comparison);
+    let canonical: Canonical = compact(comparison_bytes);
+    let comparison_hash: [byte; up_to 64] = ids.hex(sha256_pages(canonical.data));
+    if structured_publish([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,99,114,111,115,115,45,98,97,99,107,101,110,100,45,99,111,109,112,97,114,105,115,111,110,46,106,115,111,110], comparison.schema_version, canonical.data, []) == 0 { return []; }
+    let version: ProcessCapture = invoke(ctx, [[45,45,118,101,114,115,105,111,110]]);
+    if !clean(version) { return []; }
+    let line: [byte; up_to 4096] = version.stdout[0];
+    if line.len < 2 || line.len > 128 { return []; }
+    let tool: Toolchain = Toolchain { mncs_binary: ctx.argv[0], mncs_version: line[0..line.len-1], language_revision: ctx.argv[1][0..40] };
+    let frozen: Frozen = Frozen { candidate_id: [109,110,99,115,45,108,105,110,101,97,103,101,58,99,97,110,100,105,100,97,116,101,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,45,99,51], source_sha256: digest_at(hashes,0),
+        corpus_sha256: digest_at(hashes,32), manifest_sha256: b.digest };
+    let proof: Evidence = Evidence { verifier_id: [109,110,99,115,45,108,105,110,101,97,103,101,58,100,101,116,101,114,109,105,110,105,115,116,105,99,45,99,111,114,112,117,115,45,118,101,114,105,102,105,101,114,58,118,49], status_class: [116,101,115,116,101,100],
+        discharged_contracts: b.labels[0..b.count], remaining_unresolved_obligations: [] };
+    let tool_json: [[byte; up_to 4096]; up_to 1024] = structured_encode(tool);
+    let proof_json: [[byte; up_to 4096]; up_to 1024] = structured_encode(proof);
+    let candidate_json: [[byte; up_to 4096]; up_to 1024] = structured_encode(frozen);
+    let runs_json: [[byte; up_to 4096]; up_to 1024] = structured_encode(r.experiments);
+    // Parent state and diagnostic guidance are distinct inheritance classes.
+    // Neither may become current promotion evidence.
+    let record_doc0: ids.Stream = ids.put(ids.empty(), [123,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,47,99,97,110,100,105,100,97,116,101,45,102,114,101,101,122,101,45,114,101,99,111,114,100,47,48,46,49,34,44,34,116,97,114,103,101,116,34,58,34,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,34,44,34,112,97,114,101,110,116,95,103,101,110,101,114,97,116,105,111,110,34,58,123,34,103,101,110,101,114,97,116,105,111,110,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,114,111,108,101,34,58,34,108,105,110,101,97,103,101,45,114,111,111,116,34,125,44,34,105,110,104,101,114,105,116,97,110,99,101,95,109,97,110,105,102,101,115,116,34,58,91,123,34,97,114,116,105,102,97,99,116,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,97,114,116,105,102,97,99,116,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,45,112,97,114,101,110,116,45,115,116,97,116,101,34,44,34,97,114,116,105,102,97,99,116,95,107,105,110,100,34,58,34,112,97,114,101,110,116,45,101,120,101,99,117,116,97,98,108,101,45,115,116,97,116,101,34,44,34,101,108,105,103,105,98,108,101,95,102,111,114,95,112,114,111,109,111,116,105,111,110,95,101,118,105,100,101,110,99,101,34,58,102,97,108,115,101,44,34,101,118,105,100,101,110,99,101,95,99,108,97,115,115,34,58,34,105,100,101,110,116,105,116,121,45,98,111,117,110,100,34,44,34,105,110,116,101,110,100,101,100,95,114,111,108,101,34,58,34,115,117,99,99,101,115,115,111,114,45,98,97,115,101,108,105,110,101,34,44,34,115,111,117,114,99,101,95,103,101,110,101,114,97,116,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,116,114,97,110,115,102,111,114,109,97,116,105,111,110,34,58,123,34,107,105,110,100,34,58,34,105,100,101,110,116,105,116,121,34,44,34,116,114,97,110,115,102,111,114,109,95,105,100,34,58,110,117,108,108,125,125,44,123,34,97,114,116,105,102,97,99,116,95,105,100,34,58,34,109,110,101,108,45,99,111,109,112,97,116,58,110,101,103,97,116,105,118,101,45,109,101,109,111,114,121,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,118,49,34,44,34,97,114,116,105,102,97,99,116,95,107,105,110,100,34,58,34,110,101,103,97,116,105,118,101,45,109,101,109,111,114,121,45,98,117,110,100,108,101,34,44,34,101,108,105,103,105,98,108,101,95,102,111,114,95,112,114,111,109,111,116,105,111,110,95,101,118,105,100,101,110,99,101,34,58,102,97,108,115,101,44,34,101,118,105,100,101,110,99,101,95,99,108,97,115,115,34,58,34,100,105,97,103,110,111,115,116,105,99,45,111,110,108,121,34,44,34,105,110,116,101,110,100,101,100,95,114,111,108,101,34,58,34,100,101,118,101,108,111,112,109,101,110,116,45,103,117,105,100,97,110,99,101,34,44,34,107,110,111,119,110,95,108,105,109,105,116,97,116,105,111,110,115,34,58,91,34,110,111,116,45,101,118,97,108,117,97,116,101,100,45,111,110,45,104,105,100,100,101,110,45,116,114,97,110,115,102,101,114,34,93,44,34,115,111,117,114,99,101,95,103,101,110,101,114,97,116,105,111,110,34,58,34,109,110,101,108,58,115,116,117,100,121,58,99,111,109,112,97,116,45,102,105,120,116,117,114,101,58,118,49,34,44,34,116,114,97,110,115,102,111,114,109,97,116,105,111,110,34,58,123,34,107,105,110,100,34,58,34,101,108,105,103,105,98,105,108,105,116,121,45,102,105,108,116,101,114,34,44,34,116,114,97,110,115,102,111,114,109,95,105,100,34,58,110,117,108,108,125,125,93,44,34,99,114,111,115,115,95,98,97,99,107,101,110,100,95,99,111,109,112,97,114,105,115,111,110,95,115,104,97,50,53,54,34,58,34]);
+    let record_doc1: ids.Stream = ids.put(record_doc0, comparison_hash);
+    let record_doc2: ids.Stream = ids.put(record_doc1, [34,44,34,116,111,111,108,99,104,97,105,110,34,58]);
+    let record_doc3: ids.Stream = ids.append(record_doc2, tool_json);
+    let record_doc4: ids.Stream = ids.put(record_doc3, [44,34,101,118,105,100,101,110,99,101,95,98,105,110,100,105,110,103,34,58]);
+    let record_doc5: ids.Stream = ids.append(record_doc4, proof_json);
+    let record_doc6: ids.Stream = ids.put(record_doc5, [44,34,102,114,111,122,101,110,95,99,97,110,100,105,100,97,116,101,34,58]);
+    let record_doc7: ids.Stream = ids.append(record_doc6, candidate_json);
+    let record_doc8: ids.Stream = ids.put(record_doc7, [44,34,101,120,112,101,114,105,109,101,110,116,115,34,58]);
+    let record_doc9: ids.Stream = ids.append(record_doc8, runs_json);
+    let record_doc10: ids.Stream = ids.put(record_doc9, [125]);
+    let record_doc: ids.Stream = record_doc10;
+    let doc: Canonical = compact(record_doc.parts[0..record_doc.count]);
+    // The sealed G0 topology is fixed by the succession contract. Both
+    // descendant links refer to the freshly bound executable identity.
+    let graph0: ids.Stream = ids.put(ids.empty(), [123,34,103,101,110,101,114,97,116,105,111,110,115,34,58,91,123,34,97,99,116,105,118,101,34,58,102,97,108,115,101,44,34,97,114,116,105,102,97,99,116,95,115,104,97,50,53,54,34,58,110,117,108,108,44,34,100,101,112,116,104,34,58,48,44,34,103,101,110,101,114,97,116,105,111,110,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,105,110,104,101,114,105,116,101,100,95,102,114,111,109,34,58,110,117,108,108,44,34,112,97,114,101,110,116,115,34,58,91,93,44,34,114,111,108,108,98,97,99,107,95,116,97,114,103,101,116,34,58,110,117,108,108,44,34,115,116,97,116,101,34,58,34,114,101,116,97,105,110,101,100,34,125,44,123,34,97,99,116,105,118,101,34,58,116,114,117,101,44,34,97,114,116,105,102,97,99,116,95,115,104,97,50,53,54,34,58,34]);
+    let graph1: ids.Stream = ids.put(graph0, b.digest);
+    let graph2: ids.Stream = ids.put(graph1, [34,44,34,100,101,112,116,104,34,58,49,44,34,103,101,110,101,114,97,116,105,111,110,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,49,34,44,34,105,110,104,101,114,105,116,101,100,95,102,114,111,109,34,58,123,34,99,97,110,100,105,100,97,116,101,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,99,97,110,100,105,100,97,116,101,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,45,99,51,34,44,34,109,97,110,105,102,101,115,116,95,115,104,97,50,53,54,34,58,34]);
+    let graph3: ids.Stream = ids.put(graph2, b.digest);
+    let graph4: ids.Stream = ids.put(graph3, [34,44,34,114,111,108,101,34,58,34,112,114,111,109,111,116,101,100,45,99,97,110,100,105,100,97,116,101,34,125,44,34,112,97,114,101,110,116,115,34,58,91,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,93,44,34,114,111,108,108,98,97,99,107,95,116,97,114,103,101,116,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,115,116,97,116,101,34,58,34,112,114,111,109,111,116,101,100,34,125,44,123,34,97,99,116,105,118,101,34,58,102,97,108,115,101,44,34,97,114,116,105,102,97,99,116,95,115,104,97,50,53,54,34,58,34]);
+    let graph5: ids.Stream = ids.put(graph4, b.digest);
+    let graph6: ids.Stream = ids.put(graph5, [34,44,34,100,101,112,116,104,34,58,50,44,34,103,101,110,101,114,97,116,105,111,110,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,50,34,44,34,105,110,104,101,114,105,116,101,100,95,102,114,111,109,34,58,123,34,99,97,110,100,105,100,97,116,101,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,99,97,110,100,105,100,97,116,101,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,49,45,99,51,34,44,34,109,97,110,105,102,101,115,116,95,115,104,97,50,53,54,34,58,34]);
+    let graph7: ids.Stream = ids.put(graph6, b.digest);
+    let graph8: ids.Stream = ids.put(graph7, [34,44,34,114,111,108,101,34,58,34,112,114,111,109,111,116,101,100,45,99,97,110,100,105,100,97,116,101,34,125,44,34,112,97,114,101,110,116,115,34,58,91,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,49,34,93,44,34,114,111,108,108,98,97,99,107,95,116,97,114,103,101,116,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,49,34,44,34,115,116,97,116,101,34,58,34,101,108,105,103,105,98,108,101,34,125,93,44,34,112,114,111,109,111,116,105,111,110,95,112,111,108,105,99,121,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,112,114,111,109,111,116,105,111,110,45,112,111,108,105,99,121,58,104,97,114,100,45,103,97,116,101,115,45,118,49,34,44,34,114,101,106,101,99,116,101,100,95,99,97,110,100,105,100,97,116,101,115,34,58,91,123,34,99,97,110,100,105,100,97,116,101,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,99,97,110,100,105,100,97,116,101,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,45,99,49,34,44,34,100,105,115,112,111,115,105,116,105,111,110,34,58,34,82,69,74,69,67,84,34,44,34,112,97,114,101,110,116,95,103,101,110,101,114,97,116,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,114,101,97,115,111,110,34,58,34,112,114,111,116,101,99,116,101,100,95,114,101,103,114,101,115,115,105,111,110,34,125,93,44,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,47,103,101,110,101,114,97,116,105,111,110,45,103,114,97,112,104,47,48,46,49,34,44,34,115,117,99,99,101,115,115,105,111,110,95,99,111,110,116,114,97,99,116,95,102,97,109,105,108,121,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,99,111,110,116,114,97,99,116,45,102,97,109,105,108,121,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,118,49,34,44,34,116,97,114,103,101,116,34,58,34,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,34,44,34,117,110,107,110,111,119,110,95,99,97,110,100,105,100,97,116,101,115,34,58,91,123,34,99,97,110,100,105,100,97,116,101,95,105,100,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,99,97,110,100,105,100,97,116,101,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,45,99,50,34,44,34,100,105,115,112,111,115,105,116,105,111,110,34,58,34,72,79,76,68,95,85,78,75,78,79,87,78,34,44,34,112,97,114,101,110,116,95,103,101,110,101,114,97,116,105,111,110,34,58,34,109,110,99,115,45,108,105,110,101,97,103,101,58,103,101,110,101,114,97,116,105,111,110,58,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,58,103,48,34,44,34,117,110,107,110,111,119,110,95,114,101,97,115,111,110,34,58,34,68,69,80,69,78,68,69,78,67,89,95,67,72,65,78,71,69,68,34,125,93,125]);
+    let graph: ids.Stream = graph8;
+    if structured_publish([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,103,101,110,101,114,97,116,105,111,110,45,103,114,97,112,104,46,106,115,111,110], [109,110,99,115,45,108,105,110,101,97,103,101,47,103,101,110,101,114,97,116,105,111,110,45,103,114,97,112,104,47,48,46,49], graph.parts[0..graph.count], []) == 0 { return []; }
+    if structured_publish([97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,99,97,110,100,105,100,97,116,101,45,102,114,101,101,122,101,45,114,101,99,111,114,100,46,106,115,111,110], [109,110,99,115,45,108,105,110,101,97,103,101,47,99,97,110,100,105,100,97,116,101,45,102,114,101,101,122,101,45,114,101,99,111,114,100,47,48,46,49], doc.data, []) == 0 { return []; }
+    return ids.hex(sha256_pages(doc.data));
+}
+fn round(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+    capability inputs
+    effect host_read authorized_by inputs
+{
+    if context.argv[1].len != 40 { return app.failure([114,101,118,105,115,105,111,110],2); }
+    let hashes: [byte; up_to 4096] = host_read();
+    if hashes.len != 64 { return app.failure([105,110,112,117,116,115],2); }
+    if !sources(context) { return app.failure([115,111,117,114,99,101,115], 1); }
+    let b: Binding = freeze(context, [108,97,110,103,117,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,46,109,110,99,115], [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,99,111,109,112,105,108,101,100], [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,99,111,109,112,105,108,101,100,47,115,101,109,97,110,116,105,99,46,106,115,111,110], [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,46,109,97,110,105,102,101,115,116,46,106,115,111,110]);
+    if b.count != 10 { return app.failure([99,111,110,116,114,97,99,116,32,98,105,110,100,105,110,103,32,102,97,105,108,101,100],1); }
+    let r: Run = run(context);
+    if !r.ok { return app.failure([101,120,112,101,114,105,109,101,110,116,115], 1); }
+    if !invalidation(context) { return app.failure([105,110,118,97,108,105,100,97,116,105,111,110],1); }
+    let digest: [byte; up_to 64] = publish(context,b,r,hashes);
+    if digest.len != 64 { return app.failure([112,117,98,108,105,115,104],1); }
+    let one: [byte; up_to 71] = sp.process([101,120,97,109,112,108,101,115,47,115,112,101,99,105,97,108,105,115,116,47,103,49,46,106,115,111,110],[97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,45,103,49,46,106,115,111,110],sp.declared());
+    let two: [byte; up_to 71] = sp.process([101,120,97,109,112,108,101,115,47,115,112,101,99,105,97,108,105,115,116,47,103,50,46,106,115,111,110],[97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,45,103,50,46,106,115,111,110],sp.declared());
+    if one.len != 71 || two.len != 71 { return app.failure([115,112,101,99,105,97,108,105,115,116,32,103,101,110,101,114,97,116,105,111,110,32,102,97,105,108,101,100],1); }
+    return app.success(join(join(digest,one),two));
+}
+fn verify(ctx: ApplicationContext, replay: bool) -> (result: ApplicationExit)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+    capability inputs
+    effect host_read authorized_by inputs
+{
+    let first: ApplicationExit = round(ctx);
+    if first.exit_code != 0 || !replay { return first; }
+    let second: ApplicationExit = round(ctx);
+    if second.exit_code != 0 { return second; }
+    if first.stdout != second.stdout { return app.failure([100,101,116,101,114,109,105,110,105,115,109,32,112,114,111,98,101,32,102,97,105,108,101,100],1); }
+    return first;
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    capability compiler
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+    effect process_run authorized_by compiler
+    capability inputs
+    effect host_read authorized_by inputs
+{
+    if context.argv_count != 3 { return app.failure([99,111,109,112,105,108,101,114,44,32,114,101,118,105,115,105,111,110,32,97,110,100,32,109,111,100,101,32,114,101,113,117,105,114,101,100],2); }
+    let mode: [byte; up_to 1024] = context.argv[2];
+    if mode != [98,117,105,108,100] && mode != [99,104,101,99,107] && mode != [105,110,118,97,108,105,100,97,116,101] { return app.failure([117,110,107,110,111,119,110,32,109,111,100,101],2); }
+    let result_doc: ApplicationExit = verify(context,mode == [99,104,101,99,107]);
+    if result_doc.exit_code != 0 { return result_doc; }
+    if mode == [99,104,101,99,107] { return app.success([100,101,116,101,114,109,105,110,105,115,109,32,112,114,111,98,101,58,32,114,101,99,111,114,100,115,32,114,101,112,114,111,100,117,99,101,32,101,120,97,99,116,108,121]); }
+    return app.success(result_doc.stdout[0..64]);
+}

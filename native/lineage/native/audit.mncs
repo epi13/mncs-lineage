@@ -1,0 +1,87 @@
+mncs 0.19;
+module lineage.native.audit;
+use lineage.native.build as build;
+use lineage.native.specialist as sp;
+use mncs.std.application.v1 as app;
+record Item { eligible_for_promotion_evidence: bool, evidence_class: [byte; up_to 256] }
+record Freeze { toolchain: build.Toolchain, frozen_candidate: build.Frozen, experiments: [build.Experiment; up_to 5],
+    cross_backend_comparison_sha256: [byte; up_to 64], inheritance_manifest: [Item; up_to 2], evidence_binding: build.Evidence }
+record Guidance { historical_evidence_is_current: bool, artifacts: [Item; up_to 192], negative_memory: [Item; up_to 64] }
+record Generation { generation_id: [byte; up_to 71], record_identity: [byte; up_to 71], parent_generation_id: [byte; up_to 71], status: [byte; up_to 256],
+    candidate: sp.Model, evaluation: sp.Evaluation, succession: sp.Succession, inheritance: Guidance, rollback: sp.Rollback }
+record Row { generation_id: [byte; up_to 256], state: [byte; up_to 256], active: bool, parents: [[byte; up_to 256]; up_to 1], depth: u64 }
+record Graph { generations: [Row; up_to 3] }
+record Label { id: [byte; up_to 256] }
+record Corpus { cases: [Label; up_to 64] }
+
+fn covered(c: Corpus, key: [byte; up_to 256]) -> (result: bool) {
+    iterate i over c.cases carrying hit: bool = false { next hit = hit || c.cases[i].id == key; }
+    return hit;
+}
+
+fn sound(g: Generation) -> (result: bool) {
+    if !g.succession.authority_independent || !sp.independent(g.succession.proposer_identity,g.succession.evaluator_identity,g.succession.promotion_authority_identity) { return false; }
+    if g.status != sp.disposition(g.evaluation.target_status,g.evaluation.protected_status,g.rollback.test_status) { return false; }
+    if g.inheritance.historical_evidence_is_current || g.inheritance.negative_memory.len == 0 || g.inheritance.artifacts.len != 3 { return false; }
+    iterate i over g.inheritance.artifacts carrying ok: bool = true {
+        if g.inheritance.artifacts[i].eligible_for_promotion_evidence || g.inheritance.artifacts[i].evidence_class != [100,105,97,103,110,111,115,116,105,99,45,111,110,108,121] { return false; }
+        next ok = ok;
+    }
+    iterate j over g.inheritance.negative_memory carrying valid: bool = true {
+        if g.inheritance.negative_memory[j].eligible_for_promotion_evidence { return false; }
+        next valid = valid;
+    }
+    return g.rollback.target_generation_id == g.parent_generation_id;
+}
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    capability inputs
+    effect host_read authorized_by inputs
+    effect structured_read authorized_by records
+{
+    let hashes: [byte; up_to 4096] = host_read();
+    if hashes.len != 288 { return app.failure([110,105,110,101,32,105,110,112,117,116,32,100,105,103,101,115,116,115,32,114,101,113,117,105,114,101,100],1); }
+    let root: [byte; up_to 1024] = [97,114,116,105,102,97,99,116,115,47,108,105,110,101,97,103,101,47,115,121,110,116,104,101,116,105,99,45,108,105,110,101,97,103,101,45,103,48,47];
+    let f: Freeze = structured_read(build.join(root,[99,97,110,100,105,100,97,116,101,45,102,114,101,101,122,101,45,114,101,99,111,114,100,46,106,115,111,110]),[109,110,99,115,45,108,105,110,101,97,103,101,47,99,97,110,100,105,100,97,116,101,45,102,114,101,101,122,101,45,114,101,99,111,114,100,47,48,46,49]);
+    if f.toolchain.mncs_binary.len == 0 || f.toolchain.mncs_version.len == 0 || f.toolchain.language_revision.len != 40 ||
+        f.frozen_candidate.source_sha256 != build.digest_at(hashes,0) || f.frozen_candidate.corpus_sha256 != build.digest_at(hashes,32) ||
+        f.frozen_candidate.manifest_sha256 != build.digest_at(hashes,64) || f.cross_backend_comparison_sha256 != build.digest_at(hashes,96) {
+        return app.failure([102,114,101,101,122,101,32,105,100,101,110,116,105,116,121,32,109,105,115,109,97,116,99,104],1);
+    }
+    if f.experiments.len != 5 || f.evidence_binding.discharged_contracts.len != 10 ||
+        f.evidence_binding.remaining_unresolved_obligations.len != 0 || f.inheritance_manifest.len != 2 { return app.failure([105,110,99,111,109,112,108,101,116,101,32,102,114,101,101,122,101],1); }
+    if f.inheritance_manifest[0].eligible_for_promotion_evidence || f.inheritance_manifest[1].eligible_for_promotion_evidence ||
+       f.inheritance_manifest[1].evidence_class != [100,105,97,103,110,111,115,116,105,99,45,111,110,108,121] { return app.failure([105,110,101,108,105,103,105,98,108,101,32,101,118,105,100,101,110,99,101],1); }
+    iterate i over f.experiments carrying ok: bool = true {
+        let e: build.Experiment = f.experiments[i];
+        if e.backend != build.backend(i) || e.status != [80,65,83,83] || e.result_sha256 != build.digest_at(hashes,128+i*32) { return app.failure([98,97,99,107,101,110,100,32,109,105,115,109,97,116,99,104],1); }
+        next ok = ok;
+    }
+    let c: Corpus = structured_read(build.corpus(),[48,46,49]);
+    if !covered(c,[116,111,112,111,108,111,103,121,45,99,97,110,111,110,105,99,97,108,45,103,48]) || !covered(c,[115,101,108,102,45,99,101,114,116,105,102,105,99,97,116,105,111,110,45,97,100,109,105,116,115,45,110,111,98,111,100,121]) ||
+       !covered(c,[99,104,97,110,103,101,100,45,100,101,112,101,110,100,101,110,99,121,45,105,110,118,97,108,105,100,97,116,101,115,45,112,97,115,115]) || !covered(c,[115,116,97,108,101,45,114,101,97,115,111,110,45,105,115,45,100,101,112,101,110,100,101,110,99,121,45,99,104,97,110,103,101,100]) ||
+       !covered(c,[99,49,45,116,97,114,103,101,116,45,105,109,112,114,111,118,101,115,45,98,117,116,45,112,114,111,116,101,99,116,101,100,45,114,101,103,114,101,115,115,101,115]) { return app.failure([109,105,115,115,105,110,103,32,115,117,99,99,101,115,115,105,111,110,32,99,97,115,101],1); }
+    let graph: Graph = structured_read(build.join(root,[103,101,110,101,114,97,116,105,111,110,45,103,114,97,112,104,46,106,115,111,110]),[109,110,99,115,45,108,105,110,101,97,103,101,47,103,101,110,101,114,97,116,105,111,110,45,103,114,97,112,104,47,48,46,49]);
+    if graph.generations.len != 3 { return app.failure([103,101,110,101,114,97,116,105,111,110,32,99,111,117,110,116],1); }
+    iterate j over graph.generations carrying linked: bool = true {
+        let row: Row = graph.generations[j];
+        if row.depth != j || row.active != (j == 1) { return app.failure([103,101,110,101,114,97,116,105,111,110,32,116,111,112,111,108,111,103,121],1); }
+        if j > 0 {
+            if row.parents.len != 1 { return app.failure([109,105,115,115,105,110,103,32,112,97,114,101,110,116],1); }
+            if row.parents[0] != graph.generations[j-1].generation_id { return app.failure([119,114,111,110,103,32,112,97,114,101,110,116],1); }
+        }
+        next linked = linked;
+    }
+    let schema: [byte; up_to 64] = [109,110,99,115,45,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,47,48,46,49];
+    let a: Generation = structured_read(build.join(root,[115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,45,103,49,46,106,115,111,110]),schema);
+    let b: Generation = structured_read(build.join(root,[115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,45,103,50,46,106,115,111,110]),schema);
+    if !sound(a) || !sound(b) || a.status != [80,82,79,77,79,84,69,68] || b.status != [72,79,76,68,95,85,78,75,78,79,87,78] ||
+       b.evaluation.reason != [68,69,80,69,78,68,69,78,67,89,95,67,72,65,78,71,69,68] || b.evaluation.target_status != [85,78,75,78,79,87,78] ||
+       b.parent_generation_id != a.generation_id || b.candidate.parent_model_identity != a.candidate.model_identity ||
+       b.rollback.target_artifact_identity != a.candidate.artifact_identity ||
+       a.record_identity != [115,104,97,50,53,54,58,98,57,98,98,57,57,56,49,53,53,100,48,55,98,51,56,56,54,50,51,52,101,101,99,54,53,55,53,54,49,102,49,54,52,53,52,101,52,55,54,50,55,52,99,102,52,57,98,54,56,101,50,99,56,100,53,56,51,102,98,53,51,102,52] || b.record_identity != [115,104,97,50,53,54,58,51,51,102,56,57,51,97,99,57,57,55,53,49,54,50,57,49,100,50,56,48,97,50,49,101,100,48,53,101,97,52,52,54,48,101,51,57,53,53,48,50,51,102,53,97,52,53,57,51,99,99,99,52,97,100,100,56,56,50,57,100,98,54,102] {
+        return app.failure([115,112,101,99,105,97,108,105,115,116,32,108,105,110,101,97,103,101,32,100,114,105,102,116],1);
+    }
+    return app.success([118,101,114,105,102,105,101,100,32,102,105,118,101,32,98,97,99,107,101,110,100,115,44,32,103,101,110,101,114,97,116,105,111,110,32,108,105,110,107,115,44,32,115,112,101,99,105,97,108,105,115,116,32,114,101,99,111,114,100,115,32,97,110,100,32,102,114,111,122,101,110,32,100,105,103,101,115,116,115]);
+}

@@ -1,0 +1,101 @@
+name: Native Lineage
+on:
+  push:
+    branches: [main, 'native/phase1-lineage-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MNCS_NATIVE_APPLICATION_CACHE_DIR: ${{ github.workspace }}/compiler-cache
+      MNCS_TEST_ROOT: ${{ github.workspace }}/mncs-test
+      MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
+      MNCS_LIBRARY_PATH: ${{ github.workspace }}/mncs-stdlib/library
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: lineage
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-test
+          ref: 312bb983067d60b160424fe5397e9a53b917dad5
+          path: mncs-test
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 90eaa0c5a94355ab7f3ecaf46c0f93c79d62e4b0
+          path: mncs-stdlib
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-language
+          ref: 3ddafb425daafc7ac5062588414425116f8e3b76
+          path: mncs-language
+          persist-credentials: false
+      # Last archived compiler workspace before the Language source split.
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: bootstrap
+          persist-credentials: false
+      - name: Bootstrap the pinned compiler
+        working-directory: bootstrap
+        run: |
+          cargo build --locked --release -p mncs-cli
+          ln -s mncs target/release/mncs-gen10
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-validator-rs
+          ref: 2973876bdad2beb593751194a0a7330add766887
+          path: validator
+          persist-credentials: false
+      - name: Build the independent trust evaluator
+        working-directory: validator
+        run: cargo build --locked --release --bin mncs-rs
+      - name: Configure exact executable grants
+        run: |
+          echo "MNCS_BIN=$PWD/bootstrap/target/release/mncs" >> "$GITHUB_ENV"
+          echo "MNCS_COMPILER_GRANT=compiler=$PWD/bootstrap/target/release/mncs" >> "$GITHUB_ENV"
+          echo "MNCS_VALIDATOR_BIN=$PWD/validator/target/release/mncs-rs" >> "$GITHUB_ENV"
+          echo "MNCS_VALIDATOR_GRANT=validator=$PWD/validator/target/release/mncs-rs" >> "$GITHUB_ENV"
+          echo "MNCS_LANGUAGE_REVISION=$(git -C mncs-language rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Exercise policy and reproduce the five-backend freeze
+        working-directory: lineage
+        run: |
+          bin/mncs-lineage test
+          bin/mncs-lineage check
+          bin/mncs-lineage audit
+      - name: Verify signed succession and refuse overlap and revocation
+        working-directory: lineage
+        run: |
+          bin/mncs-lineage trust tests/trust/request.json artifacts/signed.json tests/trust/valid.dsse.json tests/trust/trust-policy.json 1f5874db21184d5f50fc0165a7f31d8f08205d9719667ca72f731537982830b5 mncs.lineage.specialist/0.2 test 2026-12-24T12:00:00Z
+          grep -Fq '"trusted":true' artifacts/signed.json
+          for policy in overlap revoked; do
+            if bin/mncs-lineage trust tests/trust/request.json "artifacts/$policy.json" tests/trust/valid.dsse.json "tests/trust/$policy-policy.json" 1f5874db21184d5f50fc0165a7f31d8f08205d9719667ca72f731537982830b5 mncs.lineage.specialist/0.2 test 2026-12-24T12:00:00Z; then exit 1; fi
+            test ! -e "artifacts/$policy.json"
+          done
+      - name: Exercise the Forge JSONL transport
+        working-directory: lineage
+        run: |
+          echo '{"type":"capabilities","request_id":"ci"}' | bin/mncs-lineage provider | grep -F '"mncs-lineage-provider-v1"'
+          echo 'not json' | bin/mncs-lineage provider | grep -F '"status":"UNKNOWN"'
+          echo '{"type":"analysis_request","analysis":"unsupported"}' | bin/mncs-lineage provider | grep -F '"status":"UNKNOWN"'
+          for method in inspection evidence_derivation differential_behavior checkpoint_recovery; do
+            echo "{\"type\":\"analysis_request\",\"request_id\":\"ci\",\"analysis\":\"$method\"}" | bin/mncs-lineage provider | grep -F '"status":"PASS"'
+          done
+      - name: Refuse altered evidence
+        working-directory: lineage
+        run: |
+          echo ' ' >> artifacts/lineage/synthetic-lineage-g0/experiment-0-research-bytecode/result.json
+          if bin/mncs-lineage audit; then exit 1; fi

@@ -6,7 +6,7 @@
 Recursive successor synthesis for machine-native AI systems: isolated successor candidates, selected inheritance, bounded development, and promotion only when independently governed evidence satisfies an explicit succession contract.
 
 ```bash
-python3 -m pytest tests/
+bin/mncs-lineage check
 ```
 
 Declared capabilities (declarations do not establish execution health):
@@ -202,12 +202,11 @@ language/
                               evidence-invalidation probe
 examples/execution/
   synthetic-lineage-g0-corpus.json  Sealed 24-case deterministic corpus
-tools/
-  build_lineage_artifacts.py  Deterministic freeze/experiment/graph builder
-  invalidate_evidence_probe.py Evidence invalidation demonstration
-  mncs_lineage_forge_provider.py Forge Provider Protocol 0.1 adapter
+native/lineage/native/        Artifact, specialist, trust and provider modules
+applications/                 Gen-10 capability descriptors
+bin/mncs-lineage              Executable native launcher
 mncs-forge.toml               Forge workflows and evaluator boundaries
-tests/                        pytest suite over the real toolchain
+tests/                        native suite over the real toolchain
 artifacts/                    Generated frozen records (not committed)
 docs/
   CONCEPT.md                  Research hypothesis and system boundaries
@@ -228,19 +227,33 @@ examples/
 
 ## Running the synthetic lineage experiment
 
-With `mncs-language` checked out next to this repository:
+Run from the repository root with Gen-10 on PATH. Set the four checkout
+paths below to the corresponding sibling repositories when using an
+isolated worktree. Use a trusted, immutable compiler and a single writer
+per output tree.
 
 ```bash
-# build frozen artifacts, run sealed experiments on both reference backends,
-# reconstruct the G0 -> G1 -> G2 generation graph
-python3 tools/build_lineage_artifacts.py --check   # --check also re-verifies replay determinism
+export MNCS_TEST_ROOT=$(realpath ../mncs-test)
+export MNCS_STDLIB_ROOT=$(realpath ../mncs-stdlib)
+export MNCS_LIBRARY_PATH="$MNCS_STDLIB_ROOT/library"
+export MNCS_BIN=$(realpath "$(command -v mncs-gen10)")
+export MNCS_COMPILER_GRANT="compiler=$MNCS_BIN"
+export MNCS_LANGUAGE_REVISION=$(git -C ../mncs-language rev-parse HEAD)
+export MNCS_VALIDATOR_BIN=$(realpath ../mncs-validator-rs/target/release/mncs-rs)
+export MNCS_VALIDATOR_GRANT="validator=$MNCS_VALIDATOR_BIN"
 
-# demonstrate that changed dependencies invalidate evidence
-python3 tools/invalidate_evidence_probe.py
-
-# full test suite
-python3 -m pytest tests/
+bin/mncs-lineage test
+bin/mncs-lineage check
+bin/mncs-lineage audit
 ```
+
+`build` runs one round. `check` runs two and compares the freeze digest
+and both canonical specialist identities. Each round includes the changed
+policy probe, also available through `invalidate`. The independent `audit`
+command reads nine file digests from fresh compiler grants and checks
+the graph, inheritance policy, corpus coverage and specialist records.
+The language revision identifies the caller-selected Language checkout.
+CI pins the bootstrap compiler separately. Only `trust` needs the validator.
 
 Details, outputs, and the evidence lifecycle are described in
 [LANGUAGE_IMPLEMENTATION.md](docs/LANGUAGE_IMPLEMENTATION.md).

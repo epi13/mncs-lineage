@@ -1,0 +1,17 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.lineage.provider",
+  "source": "../native/lineage/native/provider.mncs",
+  "module": "lineage.native.provider",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../native"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "records",
+    "compiler",
+    "inputs"
+  ]
+}

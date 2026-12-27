@@ -1,0 +1,16 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.lineage.audit",
+  "source": "../native/lineage/native/audit.mncs",
+  "module": "lineage.native.audit",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../native"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "records",
+    "inputs"
+  ]
+}

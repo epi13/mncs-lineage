@@ -3,7 +3,10 @@
     {
       "contract": "successor-synthesis",
       "fingerprint_sources": [
-        "language/"
+        "language/",
+        "native/",
+        "applications/",
+        "bin/"
       ],
       "kind": "mncs-library",
       "stability": "experimental",
@@ -12,11 +15,11 @@
   ],
   "dependencies": [],
   "entry": [
-    "python3 -m pytest tests/"
+    "bin/mncs-lineage check"
   ],
   "purpose": "Recursive successor synthesis for machine-native AI systems: isolated successor candidates, selected inheritance, bounded development, and promotion only when independently governed evidence satisfies an explicit succession contract.",
   "repository": "mncs-lineage",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:f1629a35cd1460af6797844356f85a71dce9ba61548763af532713f11ae6f101",
+  "source_identity": "sha256:7a418d2148dff8eb53d21c02a5112c9e89f602ec99f5c9e90729eb16c64ebf22",
   "structure": {}
 }

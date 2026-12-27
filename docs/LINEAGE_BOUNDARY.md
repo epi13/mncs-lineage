@@ -41,13 +41,13 @@ hashes instead of path or timestamp correlation.
 
 - **Forge** owns execution, admission, resource policy, verification
   state, and execution history. Lineage exposes its verifications
-  as a bounded Forge provider (`tools/mncs_lineage_forge_provider.py`,
+  as a bounded Forge provider (`bin/mncs-lineage provider`,
   `mncs-forge.toml`) and consumes Forge identities; no Lineage
   component holds promotion authority — the evaluator reads frozen
   identities with repair feedback withheld.
 - **Store** owns persistence. Lineage keeps no lineage database:
   `artifacts/` is gitignored and deterministically regenerable
-  (`build_lineage_artifacts.py --check` proves byte-identical
+  (`bin/mncs-lineage check` proves byte-identical
   replay, now including the cross-backend comparison). Retention of
   succession evidence across machines belongs in Store, not in a
   second lineage store.

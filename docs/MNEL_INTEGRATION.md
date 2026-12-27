@@ -143,7 +143,7 @@ The expected effects are predictions. They do not become evidence until tested.
 
 ## Versioned specialist-generation record
 
-The executable bridge is `tools/specialist_lineage.py` and
+The executable bridge is `native/lineage/native/specialist.mncs` and
 `schemas/specialist-generation-record.schema.json`. It consumes an MNEL recurrent
 specialist artifact by identity, preserving the model, parent model, generation,
 dataset, training specification, checkpoint, calibration, operating-envelope, and
@@ -153,7 +153,7 @@ are copied as diagnostic guidance with `eligible_for_promotion_evidence: false`;
 historical evidence is never silently current. `language/specialist-lineage.mncs`
 executes the matching fail-closed disposition and inheritance rules on both reference
 backends. The deterministic builder writes G1/G2 records under
-`artifacts/lineage/<target>/` and its `--check` mode verifies byte-identical replay.
+`artifacts/lineage/<target>/` and its `check` mode verifies byte-identical replay.
 
 ## Feedback from Lineage into MNEL
 
@@ -232,3 +232,24 @@ hidden transfer evaluation
 ```
 
 At that point, MNEL and Lineage together would form a controlled experimental loop for **learning how to produce future learners** while still preserving explicit evidence and authority boundaries.
+
+## Native specialist commands
+
+Use the environment described in the repository README. The specialist
+request combines a parent, candidate artifact, evaluation, contract,
+three role identities and rollback information. See examples/specialist/g1.json
+and g2.json. This entry accepts successor records with a known parent,
+a rollback artifact identity, and bounded string guidance. The diagnostic
+path marks its role declarations as unauthenticated.
+
+```bash
+bin/mncs-lineage specialist examples/specialist/g1.json artifacts/g1.json
+bin/mncs-lineage trust tests/trust/request.json artifacts/signed.json tests/trust/valid.dsse.json tests/trust/trust-policy.json 1f5874db21184d5f50fc0165a7f31d8f08205d9719667ca72f731537982830b5 mncs.lineage.specialist/0.2 test 2026-12-24T12:00:00Z
+```
+
+The signed example uses synthetic public keys and a fixed evaluation time.
+The operator supplies the trusted validator, immutable policy and envelope,
+expected subject digest, contract, environment and evaluation instant.
+The external validator owns signature verification. Lineage requires disjoint
+trusted role sets and checks the selected signers against the request.
+A failed invocation does not authorize reuse of a prior output.

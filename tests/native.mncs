@@ -1,0 +1,41 @@
+mncs 0.19;
+module lineage.tests;
+use mncs.test.assertions;
+use mncs.test.suite;
+use lineage.native.specialist as sp;
+use lineage.native.provider as provider;
+
+test promotion_requires_ready_rollback() -> (result: TestResult) {
+    let ok: bool = sp.disposition([80,65,83,83],[80,65,83,83],[82,69,65,68,89]) == [80,82,79,77,79,84,69,68] && sp.disposition([80,65,83,83],[80,65,83,83],[77,73,83,83,73,78,71]) == [72,79,76,68,95,85,78,75,78,79,87,78] && sp.disposition([80,65,83,83],[80,65,83,83],[70,65,73,76,69,68]) == [72,79,76,68,95,85,78,75,78,79,87,78];
+    return from_assertion(equals_bool(true,ok,3301));
+}
+
+test fail_dominates_unknown() -> (result: TestResult) {
+    let ok: bool = sp.disposition([70,65,73,76],[85,78,75,78,79,87,78],[82,69,65,68,89]) == [82,69,74,69,67,84,69,68] && sp.disposition([85,78,75,78,79,87,78],[70,65,73,76],[82,69,65,68,89]) == [82,69,74,69,67,84,69,68];
+    return from_assertion(equals_bool(true,ok,3302));
+}
+
+test unknown_never_promotes() -> (result: TestResult) {
+    let ok: bool = sp.disposition([85,78,75,78,79,87,78],[80,65,83,83],[82,69,65,68,89]) == [72,79,76,68,95,85,78,75,78,79,87,78] && sp.disposition([80,65,83,83],[85,78,75,78,79,87,78],[82,69,65,68,89]) == [72,79,76,68,95,85,78,75,78,79,87,78];
+    return from_assertion(equals_bool(true,ok,3303));
+}
+
+test distinct_roles() -> (result: TestResult) {
+    let ok: bool = sp.independent([112],[101],[97]) && !sp.independent([112],[112],[97]) && !sp.independent([112],[101],[101]) && !sp.independent([112],[101],[112]) && !sp.independent([112],[32],[97]);
+    return from_assertion(equals_bool(true,ok,3304));
+}
+
+test identity_validation() -> (result: TestResult) {
+    let ok: bool = sp.valid_id([115,104,97,50,53,54,58,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97]) && !sp.valid_id([115,104,97,50,53,54,58,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122,122]) && !sp.valid_id([115,104,97,50,53,54,58,98,97,100]);
+    return from_assertion(equals_bool(true,ok,3305));
+}
+
+test provider_aliases() -> (result: TestResult) {
+    let ok: bool = provider.method([105,110,115,112,101,99,116,105,111,110]) == 1 && provider.method([101,118,105,100,101,110,99,101,95,100,101,114,105,118,97,116,105,111,110]) == 2 && provider.method([100,105,102,102,101,114,101,110,116,105,97,108,95,98,101,104,97,118,105,111,114]) == 3 && provider.method([99,104,101,99,107,112,111,105,110,116,95,114,101,99,111,118,101,114,121]) == 4;
+    return from_assertion(equals_bool(true,ok,3306));
+}
+
+test provider_methods() -> (result: TestResult) {
+    let ok: bool = provider.method([109,110,99,115,45,108,105,110,101,97,103,101,45,115,111,117,114,99,101,45,118,97,108,105,100,97,116,105,111,110]) == 1 && provider.method([109,110,99,115,45,108,105,110,101,97,103,101,45,115,117,99,99,101,115,115,105,111,110,45,101,120,112,101,114,105,109,101,110,116]) == 2 && provider.method([109,110,99,115,45,108,105,110,101,97,103,101,45,101,118,105,100,101,110,99,101,45,105,110,118,97,108,105,100,97,116,105,111,110]) == 3 && provider.method([109,110,99,115,45,108,105,110,101,97,103,101,45,100,101,116,101,114,109,105,110,105,115,109]) == 4 && provider.method([111,116,104,101,114]) == 0;
+    return from_assertion(equals_bool(true,ok,3307));
+}

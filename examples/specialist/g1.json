@@ -1,0 +1,52 @@
+{
+  "candidate_artifact": {
+    "artifact_identity": "sha256:7fd1b6d708f5fdde607224c09e9963ec084c87f51fc7c7e8b923ec297c9957dd",
+    "authority": "diagnostic-only",
+    "calibration_identity": "sha256:da77cdc665b34eb03ffc5e3b2fea37e64b0ff0b47df8b8fdbd334ea670ccb145",
+    "checkpoint_identity": "sha256:9b47fb7cccef514bb0c86ec36acda13262afa53bf15a691aa884dc5ab3d7aa1f",
+    "generation_identity": "sha256:91e106ac0beb1fc91ea31537324196bf39cab14ace75678042d650568aba02a1",
+    "inherited_strategies": [
+      "prefer schema-bound family identity"
+    ],
+    "known_counterexamples": [
+      "ambiguous family proposal"
+    ],
+    "model_identity": "sha256:5216dd62898f33c51fdf08e3dc77087624103997247450617a72112ca14e938c",
+    "negative_memory": [
+      "ambiguous catalog must escalate"
+    ],
+    "operating_envelope": {
+      "envelope_identity": "sha256:e2797642521c2c6b3fc85a40d7321bf9d1e4a2dcf1569b2df9289a82b6e54cc6",
+      "max_iterations": 4,
+      "maximum_context_observations": 32
+    },
+    "parent_model_identity": "sha256:ea0372e502c8442300fdd16d5f312c2736357358ffb430f4e57ebd41d40b5937",
+    "prior_failure_causes": [
+      "stale catalog"
+    ],
+    "provider_abi": "mnel-specialist-provider-abi/0.1",
+    "provider_id": "mnel-bounded-recurrent-specialist/0.1",
+    "schema": "mnel-recurrent-specialist-artifact/0.1",
+    "semantics": "identity-bound-learned-specialist; diagnostic-only; not-a-verdict",
+    "target_role": "control.tool-family-routing",
+    "training_dataset_identity": "sha256:840b4b3cd7334bb4800b31d0b954779f611f7adc614ede36ee0e2c1522943031",
+    "training_spec_identity": "sha256:e4cfe436231251d1c1e752ce40ec67ac5eb7cca3976b1af2f05cbaa978aacf49"
+  },
+  "contract_identity": "sha256:6bdfb888f46290f57afac65ecffee7026ea9460e5eabd19c3425dca6f1330fc0",
+  "evaluation": {
+    "current_epoch": 1,
+    "evidence_epoch": 1,
+    "protected_status": "PASS",
+    "target_status": "PASS"
+  },
+  "evaluator_identity": "independent-evaluator-v1",
+  "parent": {
+    "generation_id": "sha256:13d2c30355bc6510b874ee1e7eccca30eb0822584b52615cd9cfcafeb4929d48",
+    "model_identity": "sha256:ea0372e502c8442300fdd16d5f312c2736357358ffb430f4e57ebd41d40b5937"
+  },
+  "promotion_authority_identity": "lineage-promoter-v1",
+  "proposer_identity": "mnel-proposer-v1",
+  "rollback_status": "READY",
+  "rollback_target_artifact_identity": "sha256:780fac5fc5cfc3f6a7b642498feb6222f39123e8c91efe3c716784bdabdda931",
+  "schema_version": "mncs-lineage/specialist-request/1"
+}

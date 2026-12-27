@@ -1,0 +1,17 @@
+mncs 0.19;
+module lineage.native.launcher;
+use mncs.std.application.v1 as app;
+
+fn main(context: ApplicationContext) -> (result: ApplicationExit) {
+    if context.argv_count == 1 {
+        if context.argv[0] == [97,117,100,105,116] { return app.success([97,117,100,105,116]); }
+        if context.argv[0] == [98,117,105,108,100] { return app.success([98,117,105,108,100]); }
+        if context.argv[0] == [99,104,101,99,107] { return app.success([99,104,101,99,107]); }
+        if context.argv[0] == [105,110,118,97,108,105,100,97,116,101] { return app.success([105,110,118,97,108,105,100,97,116,101]); }
+        if context.argv[0] == [112,114,111,118,105,100,101,114] { return app.success([112,114,111,118,105,100,101,114]); }
+        if context.argv[0] == [115,112,101,99,105,97,108,105,115,116] { return app.success([115,112,101,99,105,97,108,105,115,116]); }
+        if context.argv[0] == [116,114,117,115,116] { return app.success([116,114,117,115,116]); }
+        if context.argv[0] == [116,101,115,116] { return app.success([116,101,115,116]); }
+    }
+    return app.failure([101,120,112,101,99,116,101,100,32,97,117,100,105,116,44,32,98,117,105,108,100,44,32,99,104,101,99,107,44,32,105,110,118,97,108,105,100,97,116,101,44,32,112,114,111,118,105,100,101,114,44,32,115,112,101,99,105,97,108,105,115,116,44,32,116,114,117,115,116,44,32,116,101,115,116],2);
+}

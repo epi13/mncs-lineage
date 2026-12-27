@@ -1,0 +1,227 @@
+mncs 0.19;
+module lineage.native.specialist;
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+use mncs.test.identity_pages as ids;
+use mncs.std.process.v1 as proc;
+
+record Envelope { envelope_identity: [byte; up_to 71] }
+record Artifact {
+    schema: [byte; up_to 256], authority: [byte; up_to 256], artifact_identity: [byte; up_to 71], model_identity: [byte; up_to 71],
+    parent_model_identity: [byte; up_to 71], generation_identity: [byte; up_to 71], training_dataset_identity: [byte; up_to 71],
+    training_spec_identity: [byte; up_to 71], checkpoint_identity: [byte; up_to 71], calibration_identity: [byte; up_to 71],
+    operating_envelope: Envelope, target_role: [byte; up_to 256],
+    negative_memory: [[byte; up_to 512]; up_to 64], inherited_strategies: [[byte; up_to 512]; up_to 64],
+    known_counterexamples: [[byte; up_to 512]; up_to 64], prior_failure_causes: [[byte; up_to 512]; up_to 64]
+}
+record Parent { generation_id: [byte; up_to 71], model_identity: [byte; up_to 71] }
+record Scalar { kind: [byte; up_to 256], text: [byte; up_to 256] }
+record Eval { current_epoch: u64, evidence_epoch: u64, target_status: [byte; up_to 256], protected_status: [byte; up_to 256], reason: Scalar }
+record Request {
+    parent: Parent, candidate_artifact: Artifact, contract_identity: [byte; up_to 71], evaluation: Eval,
+    proposer_identity: [byte; up_to 256], evaluator_identity: [byte; up_to 256], promotion_authority_identity: [byte; up_to 256],
+    rollback_target_artifact_identity: [byte; up_to 71], rollback_status: [byte; up_to 256]
+}
+record Projected { candidate_artifact: [[byte; up_to 4096]; up_to 1024] }
+record Canonical { data: [[byte; up_to 4096]; up_to 1024] }
+record Model { artifact_identity: [byte; up_to 71], authority: [byte; up_to 256], model_identity: [byte; up_to 71],
+    parent_model_identity: [byte; up_to 71], training_dataset_identity: [byte; up_to 71], training_spec_identity: [byte; up_to 71],
+    checkpoint_identity: [byte; up_to 71], calibration_identity: [byte; up_to 71], operating_envelope_identity: [byte; up_to 71] }
+record Guidance { artifact_identity: [byte; up_to 71], artifact_kind: [byte; up_to 256], source_generation: [byte; up_to 71],
+    content_identity: [byte; up_to 71], evidence_class: [byte; up_to 256], eligible_for_promotion_evidence: bool, intended_role: [byte; up_to 256] }
+record Memory { memory_identity: [byte; up_to 71], source_generation: [byte; up_to 71], failure_cause: [byte; up_to 512], evidence_class: [byte; up_to 256],
+    eligible_for_promotion_evidence: bool, retest_required: bool }
+record Bundle { entries: [Guidance;192], count: u64 }
+record Inheritance { parent_model_identity: [byte; up_to 71], historical_evidence_is_current: bool,
+    artifacts: [Guidance; up_to 192], negative_memory: [Memory; up_to 64] }
+record Evaluation { target_status: [byte; up_to 256], protected_status: [byte; up_to 256], reason: [byte; up_to 256],
+    evidence_epoch: u64, current_epoch: u64, evidence_reclassified: bool }
+record Rollback { target_generation_id: [byte; up_to 71], target_artifact_identity: [byte; up_to 71], test_status: [byte; up_to 256], required_before_promotion: bool }
+record Succession { contract_identity: [byte; up_to 71], proposer_identity: [byte; up_to 256], evaluator_identity: [byte; up_to 256],
+    promotion_authority_identity: [byte; up_to 256], authority_independent: bool, proposal_is_not_promotion_authority: bool,
+    verification_basis: [byte; up_to 256] }
+record Generation { schema_version: [byte; up_to 256], authority: [byte; up_to 256], semantics: [byte; up_to 256], generation_id: [byte; up_to 71],
+    parent_generation_id: [byte; up_to 71], specialist_role: [byte; up_to 256], status: [byte; up_to 256], candidate: Model,
+    inheritance: Inheritance, evaluation: Evaluation, rollback: Rollback }
+record GuidanceKey { kind: [byte; up_to 256], source: [byte; up_to 71], index: u64, value: [byte; up_to 512] }
+record MemoryKey { source_generation: [byte; up_to 71], index: u64, value: [byte; up_to 512] }
+
+fn valid_id(value: [byte; up_to 71]) -> (result: bool) {
+    if value.len != 71 { return false; }
+    if value[0..7] != [115,104,97,50,53,54,58] { return false; }
+    iterate i up_to 64 carrying good: bool = true {
+        let c: byte = value[i + 7];
+        next good = good && ((c >= 48 && c <= 57) || (c >= 97 && c <= 102));
+    }
+    return good;
+}
+fn meaningful(s: [byte; up_to 512]) -> (result: bool) {
+    iterate i over s carrying ok: bool = false {
+        next ok = ok || s[i] > 32;
+    }
+    return ok;
+}
+fn verdict(v: [byte; up_to 256]) -> (result: bool) { return v == [80,65,83,83] || v == [70,65,73,76] || v == [85,78,75,78,79,87,78]; }
+fn independent(p: [byte; up_to 256], e: [byte; up_to 256], a: [byte; up_to 256]) -> (result: bool) {
+    return meaningful(p) && meaningful(e) && meaningful(a) && p != e && p != a && e != a;
+}
+fn disposition(target: [byte; up_to 256], protected_status: [byte; up_to 256], rollback: [byte; up_to 256]) -> (result: [byte; up_to 256]) {
+    if target == [70,65,73,76] || protected_status == [70,65,73,76] { return [82,69,74,69,67,84,69,68]; }
+    if target != [80,65,83,83] || protected_status != [80,65,83,83] || rollback != [82,69,65,68,89] { return [72,79,76,68,95,85,78,75,78,79,87,78]; }
+    return [80,82,79,77,79,84,69,68];
+}
+fn canonical(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: Canonical)
+    capability records
+    effect structured_read authorized_by records
+{
+    let all: ids.Stream = ids.put(ids.append(ids.put(ids.empty(), [123,34,100,97,116,97,34,58]), pages), [125]);
+    let doc: Canonical = structured_decode_project(all.parts[0..all.count], [], [123,34,100,97,116,97,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    return doc;
+}
+fn digest(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: [byte; up_to 71])
+    capability records
+    effect sha256_digest authorized_by records
+{
+    let text: ByteWriter = out.append(out.append(out.open(),[115,104,97,50,53,54,58]), ids.hex(sha256_pages(pages)));
+    return text.bytes[0..71];
+}
+fn hash(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: [byte; up_to 71])
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    return digest(canonical(pages).data);
+}
+
+fn inherit(previous: Bundle, items: [[byte; up_to 512]; up_to 64], kind: [byte; up_to 256], source: [byte; up_to 71]) -> (result: Bundle)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    iterate i over items carrying bundle: Bundle = previous {
+        let key: GuidanceKey = GuidanceKey { index: i, source: source, kind: kind, value: items[i] };
+        let encoded: [[byte; up_to 4096]; up_to 1024] = structured_encode(key);
+        let value: [[byte; up_to 4096]; up_to 1024] = structured_encode(items[i]);
+        let entry: Guidance = Guidance { artifact_identity: hash(encoded), source_generation: source,
+            artifact_kind: kind, content_identity: hash(value), evidence_class: [100,105,97,103,110,111,115,116,105,99,45,111,110,108,121],
+            eligible_for_promotion_evidence: false, intended_role: [115,117,99,99,101,115,115,111,114,45,100,101,118,101,108,111,112,109,101,110,116,45,103,117,105,100,97,110,99,101] };
+        next bundle = Bundle { entries: replace(bundle.entries, bundle.count, entry), count: bundle.count + 1 };
+    }
+    return bundle;
+}
+fn inheritance(a: Artifact, parent: Parent) -> (result: Inheritance)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    let empty: Guidance = Guidance { artifact_identity: [], artifact_kind: [], source_generation: [],
+        content_identity: [], evidence_class: [], eligible_for_promotion_evidence: false, intended_role: [] };
+    let start: Bundle = Bundle { entries: [empty;192], count: 0 };
+    let one: Bundle = inherit(start,a.inherited_strategies,[115,116,114,97,116,101,103,121,45,98,117,110,100,108,101],parent.generation_id);
+    let two: Bundle = inherit(one,a.known_counterexamples,[99,111,117,110,116,101,114,101,120,97,109,112,108,101,45,98,117,110,100,108,101],parent.generation_id);
+    let all: Bundle = inherit(two,a.prior_failure_causes,[102,97,105,108,117,114,101,45,99,97,117,115,101,45,98,117,110,100,108,101],parent.generation_id);
+    let blank: Memory = Memory { memory_identity: [], source_generation: parent.generation_id, failure_cause: [],
+        evidence_class: [100,105,97,103,110,111,115,116,105,99,45,111,110,108,121], eligible_for_promotion_evidence: false, retest_required: true };
+    iterate i over a.negative_memory carrying entries: [Memory;64] = [blank;64] {
+        let key: MemoryKey = MemoryKey { index: i, source_generation: parent.generation_id, value: a.negative_memory[i] };
+        let encoded: [[byte; up_to 4096]; up_to 1024] = structured_encode(key);
+        next entries = replace(entries,i,Memory { ..blank, memory_identity: hash(encoded), failure_cause: a.negative_memory[i] });
+    }
+    return Inheritance { parent_model_identity: parent.model_identity, historical_evidence_is_current: false,
+        artifacts: all.entries[0..all.count], negative_memory: entries[0..a.negative_memory.len] };
+}
+fn process(path: [byte; up_to 1024], destination: [byte; up_to 1024], trust: Trust) -> (result: [byte; up_to 71])
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    let schema: [byte; up_to 64] = [109,110,99,115,45,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,114,101,113,117,101,115,116,47,49];
+    let q: Request = structured_project(path, schema, [123,34,101,118,97,108,117,97,116,105,111,110,46,114,101,97,115,111,110,34,58,123,34,115,99,97,108,97,114,34,58,116,114,117,101,125,44,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,46,110,101,103,97,116,105,118,101,95,109,101,109,111,114,121,34,58,91,93,44,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,46,105,110,104,101,114,105,116,101,100,95,115,116,114,97,116,101,103,105,101,115,34,58,91,93,44,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,46,107,110,111,119,110,95,99,111,117,110,116,101,114,101,120,97,109,112,108,101,115,34,58,91,93,44,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,46,112,114,105,111,114,95,102,97,105,108,117,114,101,95,99,97,117,115,101,115,34,58,91,93,125]);
+    let a: Artifact = q.candidate_artifact;
+    if a.schema != [109,110,101,108,45,114,101,99,117,114,114,101,110,116,45,115,112,101,99,105,97,108,105,115,116,45,97,114,116,105,102,97,99,116,47,48,46,49] || a.authority != [100,105,97,103,110,111,115,116,105,99,45,111,110,108,121] || !meaningful(a.target_role) { return []; }
+    if !valid_id(a.generation_identity) || !valid_id(a.training_dataset_identity) || !valid_id(a.training_spec_identity) ||
+       !valid_id(a.checkpoint_identity) || !valid_id(a.calibration_identity) || !valid_id(a.operating_envelope.envelope_identity) ||
+       !valid_id(q.parent.generation_id) || !valid_id(q.parent.model_identity) || !valid_id(q.contract_identity) ||
+       q.parent.model_identity != a.parent_model_identity || !valid_id(q.rollback_target_artifact_identity) { return []; }
+    if !independent(q.proposer_identity,q.evaluator_identity,q.promotion_authority_identity) { return []; }
+    if trust.authenticated && (trust.proposer != q.proposer_identity || trust.evaluator != q.evaluator_identity || trust.promoter != q.promotion_authority_identity) { return []; }
+    if !verdict(q.evaluation.target_status) || !verdict(q.evaluation.protected_status) { return []; }
+    if q.rollback_status != [82,69,65,68,89] && q.rollback_status != [70,65,73,76,69,68] && q.rollback_status != [77,73,83,83,73,78,71] { return []; }
+    iterate i over a.negative_memory carrying valid: bool = true {
+        if !meaningful(a.negative_memory[i]) { return []; }
+        next valid = valid;
+    }
+    let artifact: Projected = structured_project(path,schema,[123,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,34,58,123,34,111,98,106,101,99,116,95,112,97,103,101,115,34,58,123,34,111,109,105,116,34,58,91,34,97,114,116,105,102,97,99,116,95,105,100,101,110,116,105,116,121,34,93,125,125,125]);
+    let model: Projected = structured_project(path,schema,[123,34,99,97,110,100,105,100,97,116,101,95,97,114,116,105,102,97,99,116,34,58,123,34,111,98,106,101,99,116,95,112,97,103,101,115,34,58,123,34,111,109,105,116,34,58,91,34,97,114,116,105,102,97,99,116,95,105,100,101,110,116,105,116,121,34,44,34,109,111,100,101,108,95,105,100,101,110,116,105,116,121,34,93,125,125,125]);
+    if digest(artifact.candidate_artifact) != a.artifact_identity || digest(model.candidate_artifact) != a.model_identity { return []; }
+    let stale: bool = q.evaluation.current_epoch != q.evaluation.evidence_epoch;
+    let changed: bool = stale && q.evaluation.target_status == [80,65,83,83];
+    let unknown: [byte; up_to 256] = [85,78,75,78,79,87,78];
+    let reason: [byte; up_to 256] = [68,69,80,69,78,68,69,78,67,89,95,67,72,65,78,71,69,68];
+    let none: [byte; up_to 256] = [78,79,78,69];
+    let e: Evaluation = Evaluation { current_epoch: q.evaluation.current_epoch, evidence_epoch: q.evaluation.evidence_epoch,
+        target_status: select(changed,unknown,q.evaluation.target_status), protected_status: q.evaluation.protected_status,
+        evidence_reclassified: stale, reason: select(changed,reason,select(q.evaluation.reason.kind == [109,105,115,115,105,110,103],none,q.evaluation.reason.text)) };
+    let m: Model = Model { authority: a.authority, artifact_identity: a.artifact_identity, model_identity: a.model_identity,
+        training_dataset_identity: a.training_dataset_identity, training_spec_identity: a.training_spec_identity,
+        parent_model_identity: a.parent_model_identity, checkpoint_identity: a.checkpoint_identity,
+        calibration_identity: a.calibration_identity, operating_envelope_identity: a.operating_envelope.envelope_identity };
+    let s: Succession = Succession { contract_identity: q.contract_identity, proposer_identity: q.proposer_identity,
+        evaluator_identity: q.evaluator_identity, promotion_authority_identity: q.promotion_authority_identity,
+        authority_independent: true, proposal_is_not_promotion_authority: true, verification_basis: trust.summary.verification_basis };
+    let rollback: Rollback = Rollback { target_generation_id: q.parent.generation_id, test_status: q.rollback_status,
+        target_artifact_identity: q.rollback_target_artifact_identity, required_before_promotion: true };
+    let g: Generation = Generation { schema_version: [109,110,99,115,45,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,47,48,46,49],
+        authority: [108,105,110,101,97,103,101,45,115,117,99,99,101,115,115,105,111,110,45,97,117,116,104,111,114,105,116,121], semantics: [108,105,110,101,97,103,101,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,59,32,105,110,104,101,114,105,116,101,100,45,103,117,105,100,97,110,99,101,45,105,115,45,110,111,116,45,112,114,111,109,111,116,105,111,110,45,101,118,105,100,101,110,99,101],
+        generation_id: a.generation_identity, parent_generation_id: q.parent.generation_id, specialist_role: a.target_role,
+        candidate: m, inheritance: inheritance(a,q.parent), evaluation: e, rollback: rollback,
+        status: disposition(e.target_status,e.protected_status,q.rollback_status) };
+    let body: [[byte; up_to 4096]; up_to 1024] = structured_encode(g);
+    let roles: [[byte; up_to 4096]; up_to 1024] = structured_encode(s);
+    let trust_json: [[byte; up_to 4096]; up_to 1024] = structured_encode(trust.summary);
+    let merged: ids.Stream = extend(canonical(body).data, [44,34,115,117,99,99,101,115,115,105,111,110,34,58]);
+    let full: ids.Stream = append_roles(merged,canonical(roles).data,trust_json,trust.authenticated);
+    if !full.complete { return []; }
+    let base: Canonical = canonical(full.parts[0..full.count]);
+    let identity: [byte; up_to 71] = digest(base.data);
+    let final_doc: ids.Stream = ids.put(ids.put(extend(base.data, [44,34,114,101,99,111,114,100,95,105,100,101,110,116,105,116,121,34,58,34]),identity),[34,125]);
+    if !final_doc.complete { return []; }
+    if structured_publish(destination,[109,110,99,115,45,108,105,110,101,97,103,101,47,115,112,101,99,105,97,108,105,115,116,45,103,101,110,101,114,97,116,105,111,110,45,114,101,99,111,114,100,47,48,46,49],final_doc.parts[0..final_doc.count],[]) == 0 { return []; }
+    return identity;
+}
+
+fn extend(pages: [[byte; up_to 4096]; up_to 1024], suffix: [byte; up_to 4096]) -> (result: ids.Stream) {
+    let last: u64 = pages.len - 1;
+    let tail: [byte; up_to 4096] = pages[last];
+    let first: ids.Stream = ids.append(ids.empty(),pages[0..last]);
+    return ids.put(ids.put(first,tail[0..tail.len-1]),suffix);
+}
+fn append_roles(start: ids.Stream, roles: [[byte; up_to 4096]; up_to 1024], proof: [[byte; up_to 4096]; up_to 1024], authenticated: bool) -> (result: ids.Stream) {
+    if !authenticated { return ids.put(ids.append(start,roles),[125]); }
+    let head: ids.Stream = extend(roles, [44,34,116,114,117,115,116,95,118,101,114,105,102,105,99,97,116,105,111,110,34,58]);
+    return ids.put(ids.append(ids.append(start,head.parts[0..head.count]),proof),[125,125]);
+}
+
+record Summary { verification_basis: [byte; up_to 256], trusted: bool, cryptographically_valid: bool,
+    trust_evaluation_digest: [byte; up_to 71], trusted_signers: [[byte; up_to 71]; up_to 64] }
+record Trust { authenticated: bool, proposer: [byte; up_to 256], evaluator: [byte; up_to 256], promoter: [byte; up_to 256], summary: Summary }
+fn declared() -> (result: Trust) {
+    return Trust { authenticated: false, proposer: [], evaluator: [], promoter: [],
+        summary: Summary { verification_basis: [117,110,97,117,116,104,101,110,116,105,99,97,116,101,100,45,100,101,99,108,97,114,101,100,45,115,116,114,105,110,103,115], trusted: false,
+        cryptographically_valid: false, trust_evaluation_digest: [], trusted_signers: [] } };
+}
+fn main(context: ApplicationContext) -> (result: ApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    if context.argv_count != 2 { return app.failure([114,101,113,117,101,115,116,32,97,110,100,32,100,101,115,116,105,110,97,116,105,111,110,32,114,101,113,117,105,114,101,100],2); }
+    let identity: [byte; up_to 71] = process(context.argv[0],context.argv[1],declared());
+    if identity.len != 71 { return app.failure([105,110,118,97,108,105,100,32,115,112,101,99,105,97,108,105,115,116,32,114,101,113,117,101,115,116],1); }
+    return app.success(identity);
+}

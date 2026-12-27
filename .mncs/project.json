@@ -1,15 +1,15 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-lineage",
-  "revision": 1,
+  "revision": 2,
   "manifest_location": "in-repository",
   "authority": {"note": "Lineage owns recursive successor synthesis: isolated successor candidates, selected inheritance transfer, bounded development, and promotion only under independently governed evidence satisfying an explicit succession contract. Research project; succession policy and contracts are versioned artifacts, not live fleet state."},
   "contracts": {
     "provides": [
-      {"contract": "successor-synthesis", "version": "0.1", "kind": "mncs-library", "stability": "experimental", "fingerprint_sources": ["language/"]}
+      {"contract": "successor-synthesis", "version": "0.1", "kind": "mncs-library", "stability": "experimental", "fingerprint_sources": ["language/", "native/", "applications/", "bin/"]}
     ],
     "consumes": [],
-    "tests": [{"test": "lineage-tests", "covers": ["successor-synthesis"], "obligation": "self", "command": {"argv": ["python3", "-m", "pytest", "tests/"], "timeout_seconds": 900}}]
+    "tests": [{"test": "lineage-tests", "covers": ["successor-synthesis"], "obligation": "self", "command": {"argv": ["bin/mncs-lineage", "check"], "timeout_seconds": 900}}]
   }
 ,
   "projection_inventory": ".mncs/projections.json",
