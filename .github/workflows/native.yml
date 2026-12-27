@@ -81,7 +81,13 @@ jobs:
         working-directory: lineage
         run: |
           bin/mncs-lineage test
-          bin/mncs-lineage check
+          if ! bin/mncs-lineage check; then
+            find artifacts -name result.json -print -exec jq -c '[.backend.name,.status,.cases|length]' {} \;
+            for backend in mncs-research-bytecode mncs-portable-wasm-mvp mncs-c11 mncs-llvm-ir mncs-cranelift; do
+              "$MNCS_BIN" experiment run language/specialist-lineage.mncs --backend "$backend" --corpus examples/execution/specialist-lineage-corpus.json --output-dir "diagnostics/$backend" | jq -c '{backend,status,cases}'
+            done
+            exit 1
+          fi
           bin/mncs-lineage audit
       - name: Verify signed succession and refuse overlap and revocation
         working-directory: lineage
@@ -120,16 +126,13 @@ jobs:
         with:
           path: lineage
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: epi13/mncs-test
-          ref: 312bb983067d60b160424fe5397e9a53b917dad5
-          path: mncs-test
-          sparse-checkout: |
-            native
-            native-applications
-            schemas
-          persist-credentials: false
+      # The full Test tree contains a fixture named nul.json, reserved on Windows.
+      - name: Extract the pinned native Test runtime
+        shell: bash
+        run: |
+          git init mncs-test
+          git -C mncs-test fetch --depth=1 https://github.com/epi13/mncs-test.git 312bb983067d60b160424fe5397e9a53b917dad5
+          git -C mncs-test archive FETCH_HEAD native native-applications schemas mncs-test.toml | tar -x -C mncs-test
       - uses: actions/checkout@v6
         with:
           repository: epi13/mncs-stdlib
