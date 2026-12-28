@@ -1,0 +1,17 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "lineage.native.succession_handoff",
+  "source": "../native/lineage/native/succession_handoff.mncs",
+  "module": "lineage.native.succession_handoff",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../native"
+  ],
+  "environment_keys": [
+    "MNCS_SUCCESSION_AUTHORITY_PIN"
+  ],
+  "required_capabilities": [
+    "records"
+  ]
+}

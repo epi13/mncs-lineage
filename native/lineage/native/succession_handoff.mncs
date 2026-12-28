@@ -1,0 +1,349 @@
+mncs 0.19;
+module lineage.native.succession_handoff;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as out;
+use mncs.test.identity_pages as ids;
+use lineage.native.specialist as sp;
+
+record PagedApplicationExit {
+    stdout: [[byte; up_to 4096]; up_to 1024],
+    stderr: [byte; up_to 1024],
+    exit_code: i64
+}
+
+fn refused(msg: [byte; up_to 1024]) -> (result: PagedApplicationExit) {
+    return PagedApplicationExit { stdout: [], stderr: msg, exit_code: 1 };
+}
+
+record ModelsHandoff {
+    schema_version: [byte; up_to 64],
+    artifact_name: [byte; up_to 1024],
+    artifact_sha256: [byte; up_to 64],
+    dataset_digest: [byte; up_to 1024],
+    candidate_identity: u64,
+    provenance_id: u64,
+    inspection_mode: [byte; up_to 32],
+    authorization_status: [byte; up_to 32],
+    provider_id: [byte; up_to 256],
+    decision_digest: [byte; up_to 128],
+    revision: i64,
+    ndim: i64,
+    nclasses: i64,
+    composed: bool,
+    assembly_status: u64
+}
+
+record LearnProducerReceipt {
+    schema_version: [byte; up_to 64],
+    artifact_path: [byte; up_to 1024],
+    artifact_name: [byte; up_to 1024],
+    revision: i64,
+    dataset_digest: [byte; up_to 1024],
+    artifact_sha256: [byte; up_to 64],
+    admission_mode: [byte; up_to 32],
+    provider_id: [byte; up_to 256],
+    policy_id: [byte; up_to 128],
+    snapshot_digest: [byte; up_to 128],
+    decision_digest: [byte; up_to 128],
+    participant: [byte; up_to 128]
+}
+
+record AuthorityPin {
+    schema_version: [byte; up_to 64],
+    provider_id: [byte; up_to 256],
+    policy_id: [byte; up_to 128],
+    snapshot_digest: [byte; up_to 128],
+    decision_digest: [byte; up_to 128],
+    source_sha256: [byte; up_to 128],
+    outcome: [byte; up_to 32],
+    eligible: [byte; up_to 32],
+    coordination: [byte; up_to 32],
+    freshness: [byte; up_to 32],
+    participant: [byte; up_to 128],
+    permitted_use: [byte; up_to 64],
+    dataset_digest: [byte; up_to 1024],
+    observed_at: i64,
+    valid_from: i64,
+    valid_until: i64
+}
+
+record SuccessionRequest {
+    schema_version: [byte; up_to 64],
+    parent_generation_id: [byte; up_to 71],
+    parent_model_identity: [byte; up_to 71],
+    rollback_target_artifact_identity: [byte; up_to 71],
+    rollback_status: [byte; up_to 32],
+    contract_identity: [byte; up_to 71],
+    corpus_identity: [byte; up_to 71],
+    evaluation_procedure_identity: [byte; up_to 71],
+    processor_revision: [byte; up_to 128],
+    proposer_identity: [byte; up_to 256],
+    evaluator_identity: [byte; up_to 256],
+    promotion_authority_identity: [byte; up_to 256],
+    participant: [byte; up_to 128],
+    target_status: [byte; up_to 32],
+    protected_status: [byte; up_to 32],
+    evidence_epoch: u64,
+    current_epoch: u64,
+    declared_allowlist: [[byte; up_to 64]; up_to 8],
+    requested_inherited: [[byte; up_to 64]; up_to 8]
+}
+
+record BindingInput {
+    artifact_sha256: [byte; up_to 64],
+    ndim: i64,
+    nclasses: i64,
+    composed: bool,
+    parent_generation_id: [byte; up_to 71],
+    parent_model_identity: [byte; up_to 71],
+    processor_revision: [byte; up_to 128],
+    dataset_digest: [byte; up_to 1024],
+    policy_id: [byte; up_to 128],
+    snapshot_digest: [byte; up_to 128],
+    contract_identity: [byte; up_to 71],
+    corpus_identity: [byte; up_to 71],
+    evaluation_procedure_identity: [byte; up_to 71],
+    rollback_target_artifact_identity: [byte; up_to 71]
+}
+
+record SuccessionRecord {
+    schema_version: [byte; up_to 64],
+    bound_candidate_identity: [byte; up_to 71],
+    parent_generation_id: [byte; up_to 71],
+    parent_model_identity: [byte; up_to 71],
+    rollback_target_artifact_identity: [byte; up_to 71],
+    rollback_status: [byte; up_to 32],
+    artifact_sha256: [byte; up_to 64],
+    dataset_digest: [byte; up_to 1024],
+    policy_id: [byte; up_to 128],
+    snapshot_digest: [byte; up_to 128],
+    learning_decision_digest: [byte; up_to 128],
+    succession_decision_digest: [byte; up_to 128],
+    custody_status: [byte; up_to 32],
+    inheritance_authorized: bool,
+    historical_evidence_is_current: bool,
+    eligible_for_promotion_evidence: bool,
+    authority_independent: bool,
+    evidence_reclassified: bool,
+    disposition: [byte; up_to 32],
+    reason: [byte; up_to 64]
+}
+
+fn env_value(ctx: ApplicationContext, key: [byte; up_to 256]) -> (result: [byte; up_to 1024]) {
+    let empty: [byte; up_to 1024] = [];
+    iterate i over ctx.environment carrying found: [byte; up_to 1024] = empty {
+        let e: app.EnvironmentEntry = ctx.environment[i];
+        next found = select(e.key == key, e.value, found);
+    }
+    return found;
+}
+
+fn in_allowlist(item: [byte; up_to 64], allowlist: [[byte; up_to 64]; up_to 8]) -> (result: bool) {
+    iterate i over allowlist carrying found: bool = false {
+        next found = found || (allowlist[i] == item);
+    }
+    return found;
+}
+
+fn inheritance_allowed(
+    requested: [[byte; up_to 64]; up_to 8],
+    allowlist: [[byte; up_to 64]; up_to 8]
+) -> (result: bool) {
+    iterate i over requested carrying ok: bool = true {
+        next ok = ok && requested[i].len > 0 && in_allowlist(requested[i], allowlist);
+    }
+    return ok;
+}
+
+// Separate permission to promote from permission to train:
+// permitted_use MUST be "promote", outcome "Proceed", fresh at eval_now, matching snapshot & participant.
+fn succession_pin_valid(
+    pin: AuthorityPin,
+    expected_dataset: [byte; up_to 1024],
+    expected_participant: [byte; up_to 128],
+    expected_snapshot: [byte; up_to 128],
+    eval_now: i64
+) -> (result: bool) {
+    if pin.provider_id.len == 0 || pin.policy_id.len == 0 || pin.decision_digest.len != 64 { return false; }
+    if pin.outcome != [80,114,111,99,101,101,100] { return false; }
+    if pin.eligible != [80,97,115,115] || pin.coordination != [80,97,115,115] || pin.freshness != [80,97,115,115] { return false; }
+    if pin.permitted_use != [112,114,111,109,111,116,101] { return false; }
+    if pin.dataset_digest != expected_dataset || pin.participant != expected_participant { return false; }
+    if pin.snapshot_digest != expected_snapshot { return false; }
+    if eval_now < pin.valid_from || eval_now >= pin.valid_until { return false; }
+    return true;
+}
+
+fn evaluate_succession_disposition(
+    target_status: [byte; up_to 32],
+    protected_status: [byte; up_to 32],
+    rollback_status: [byte; up_to 32],
+    authority_indep: bool,
+    inherit_ok: bool,
+    pin_present: bool,
+    pin_valid: bool,
+    stale_epoch: bool
+) -> (result: [byte; up_to 32]) {
+    if !authority_indep || !inherit_ok { return [82,69,74,69,67,84,69,68]; }
+    if target_status == [70,65,73,76] || protected_status == [70,65,73,76] { return [82,69,74,69,67,84,69,68]; }
+    if !pin_present { return [72,79,76,68,95,85,78,75,78,79,87,78]; }
+    if !pin_valid { return [82,69,74,69,67,84,69,68]; }
+    if stale_epoch { return [72,79,76,68,95,85,78,75,78,79,87,78]; }
+    if target_status != [80,65,83,83] || protected_status != [80,65,83,83] { return [72,79,76,68,95,85,78,75,78,79,87,78]; }
+    if rollback_status != [82,69,65,68,89] { return [82,69,74,69,67,84,69,68]; }
+    return [80,82,79,77,79,84,69,68];
+}
+
+fn sha256_prefixed(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: [byte; up_to 71])
+    capability records
+    effect sha256_digest authorized_by records
+{
+    let text: ByteWriter = out.append(out.append(out.open(), [115,104,97,50,53,54,58]), ids.hex(sha256_pages(pages)));
+    return text.bytes[0..71];
+}
+
+fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    // Args: <request.json> <models-handoff.json> <learn-receipt.json> <eval_now> <current_snapshot_digest> <out-record.json>
+    if ctx.argv_count != 6 {
+        return refused([101,120,112,101,99,116,101,100,32,54,32,97,114,103,115]);
+    }
+    let req_path: [byte; up_to 1024] = ctx.argv[0];
+    let mod_path: [byte; up_to 1024] = ctx.argv[1];
+    let lrn_path: [byte; up_to 1024] = ctx.argv[2];
+    let now_arg: [byte; up_to 1024] = ctx.argv[3];
+    let cur_snap_arg: [byte; up_to 1024] = ctx.argv[4];
+    let out_path: [byte; up_to 1024] = ctx.argv[5];
+
+    if cur_snap_arg.len == 0 || cur_snap_arg.len > 128 { return refused([105,110,118,97,108,105,100,32,115,110,97,112,115,104,111,116]); }
+    let cur_snap: [byte; up_to 128] = cur_snap_arg[0..cur_snap_arg.len];
+    let now_pages: [[byte; up_to 4096]; up_to 1024] = [now_arg];
+    let eval_now: i64 = structured_decode(now_pages, []);
+
+    let req: SuccessionRequest = structured_read(req_path, [109,110,99,115,46,108,105,110,101,97,103,101,46,115,117,99,99,101,115,115,111,114,45,104,97,110,100,111,102,102,45,114,101,113,117,101,115,116,47,49]);
+    let mh: ModelsHandoff = structured_read(mod_path, [109,110,99,115,46,109,111,100,101,108,115,46,108,101,97,114,110,45,104,97,110,100,111,102,102,47,49]);
+    let lr: LearnProducerReceipt = structured_read(lrn_path, [109,110,99,115,46,108,101,97,114,110,46,112,114,111,100,117,99,101,114,45,114,101,99,101,105,112,116,47,49]);
+
+    // Cross-artifact consistency between Learn receipt and Models handoff.
+    if mh.artifact_sha256.len != 64 || lr.artifact_sha256 != mh.artifact_sha256 {
+        return refused([97,114,116,105,102,97,99,116,32,115,104,97,50,53,54,32,109,105,115,109,97,116,99,104]);
+    }
+    if mh.dataset_digest != lr.dataset_digest || mh.revision != lr.revision || mh.assembly_status != 0 {
+        return refused([104,97,110,100,111,102,102,32,99,111,110,115,105,115,116,101,110,99,121,32,102,97,105,108,101,100]);
+    }
+    if !sp.valid_id(req.parent_generation_id) || !sp.valid_id(req.parent_model_identity) ||
+       !sp.valid_id(req.rollback_target_artifact_identity) || !sp.valid_id(req.contract_identity) ||
+       !sp.valid_id(req.corpus_identity) || !sp.valid_id(req.evaluation_procedure_identity) ||
+       req.processor_revision.len == 0 {
+        return refused([105,110,118,97,108,105,100,32,114,101,113,117,101,115,116,32,105,100,101,110,116,105,116,105,101,115]);
+    }
+
+    let auth_indep: bool = sp.independent(req.proposer_identity, req.evaluator_identity, req.promotion_authority_identity);
+    let inherit_ok: bool = inheritance_allowed(req.requested_inherited, req.declared_allowlist);
+    let stale_epoch: bool = req.evidence_epoch != req.current_epoch;
+
+    // Independent succession authority pin from trusted environment (NEVER caller-supplied).
+    let pin_path: [byte; up_to 1024] = env_value(ctx, [77,78,67,83,95,83,85,67,67,69,83,83,73,79,78,95,65,85,84,72,79,82,73,84,89,95,80,73,78]);
+    let has_pin: bool = pin_path.len > 0;
+    let bind_in: BindingInput = BindingInput {
+        artifact_sha256: mh.artifact_sha256,
+        ndim: mh.ndim,
+        nclasses: mh.nclasses,
+        composed: mh.composed,
+        parent_generation_id: req.parent_generation_id,
+        parent_model_identity: req.parent_model_identity,
+        processor_revision: req.processor_revision,
+        dataset_digest: mh.dataset_digest,
+        policy_id: lr.policy_id,
+        snapshot_digest: cur_snap,
+        contract_identity: req.contract_identity,
+        corpus_identity: req.corpus_identity,
+        evaluation_procedure_identity: req.evaluation_procedure_identity,
+        rollback_target_artifact_identity: req.rollback_target_artifact_identity
+    };
+    let bound_id: [byte; up_to 71] = sha256_prefixed(structured_encode(bind_in));
+    // Acyclic ancestry: candidate identity can never equal its own parent generation.
+    if bound_id == req.parent_generation_id {
+        return refused([99,121,99,108,105,99,32,97,110,99,101,115,116,114,121]);
+    }
+
+    if !has_pin {
+        let disp0: [byte; up_to 32] = evaluate_succession_disposition(req.target_status, req.protected_status, req.rollback_status, auth_indep, inherit_ok, false, false, stale_epoch);
+        let rec0: SuccessionRecord = SuccessionRecord {
+            schema_version: [109,110,99,115,46,108,105,110,101,97,103,101,46,115,117,99,99,101,115,115,111,114,45,114,101,99,111,114,100,47,49],
+            bound_candidate_identity: bound_id,
+            parent_generation_id: req.parent_generation_id,
+            parent_model_identity: req.parent_model_identity,
+            rollback_target_artifact_identity: req.rollback_target_artifact_identity,
+            rollback_status: req.rollback_status,
+            artifact_sha256: mh.artifact_sha256,
+            dataset_digest: mh.dataset_digest,
+            policy_id: lr.policy_id,
+            snapshot_digest: cur_snap,
+            learning_decision_digest: lr.decision_digest,
+            succession_decision_digest: [],
+            custody_status: [85,78,75,78,79,87,78],
+            inheritance_authorized: inherit_ok,
+            historical_evidence_is_current: false,
+            eligible_for_promotion_evidence: false,
+            authority_independent: auth_indep,
+            evidence_reclassified: stale_epoch,
+            disposition: disp0,
+            reason: [77,73,83,83,73,78,71,95,83,85,67,67,69,83,83,73,79,78,95,65,85,84,72,79,82,73,84,89,95,80,73,78]
+        };
+        let pages0: [[byte; up_to 4096]; up_to 1024] = structured_encode(rec0);
+        if structured_publish(out_path, rec0.schema_version, pages0, []) == 0 { return refused([112,117,98,108,105,115,104,32,102,97,105,108,101,100]); }
+        return PagedApplicationExit { stdout: pages0, stderr: [], exit_code: 0 };
+    }
+
+    let pin: AuthorityPin = structured_read(pin_path, [109,110,99,115,46,114,105,103,104,116,115,46,97,117,116,104,111,114,105,116,121,45,112,105,110,47,49]);
+    let pin_ok: bool = succession_pin_valid(pin, mh.dataset_digest, req.participant, cur_snap, eval_now) &&
+        mh.authorization_status == [103,111,118,101,114,110,101,100,95,118,101,114,105,102,105,101,100] &&
+        lr.admission_mode == [103,111,118,101,114,110,101,100];
+    let disp: [byte; up_to 32] = evaluate_succession_disposition(req.target_status, req.protected_status, req.rollback_status, auth_indep, inherit_ok, true, pin_ok, stale_epoch);
+    let reason: [byte; up_to 64] = select(
+        !auth_indep, [65,85,84,72,79,82,73,84,89,95,79,86,69,82,76,65,80],
+        select(
+            !inherit_ok, [85,78,65,85,84,72,79,82,73,90,69,68,95,73,78,72,69,82,73,84,65,78,67,69],
+            select(
+                !pin_ok, [83,85,67,67,69,83,83,73,79,78,95,65,85,84,72,79,82,73,84,89,95,68,69,78,73,69,68],
+                select(
+                    stale_epoch, [68,69,80,69,78,68,69,78,67,89,95,67,72,65,78,71,69,68],
+                    [78,79,78,69]
+                )
+            )
+        )
+    );
+    let rec: SuccessionRecord = SuccessionRecord {
+        schema_version: [109,110,99,115,46,108,105,110,101,97,103,101,46,115,117,99,99,101,115,115,111,114,45,114,101,99,111,114,100,47,49],
+        bound_candidate_identity: bound_id,
+        parent_generation_id: req.parent_generation_id,
+        parent_model_identity: req.parent_model_identity,
+        rollback_target_artifact_identity: req.rollback_target_artifact_identity,
+        rollback_status: req.rollback_status,
+        artifact_sha256: mh.artifact_sha256,
+        dataset_digest: mh.dataset_digest,
+        policy_id: pin.policy_id,
+        snapshot_digest: cur_snap,
+        learning_decision_digest: lr.decision_digest,
+        succession_decision_digest: pin.decision_digest,
+        custody_status: select(pin_ok, [86,69,82,73,70,73,69,68], [68,69,78,73,69,68]),
+        inheritance_authorized: inherit_ok,
+        historical_evidence_is_current: false,
+        eligible_for_promotion_evidence: false,
+        authority_independent: auth_indep,
+        evidence_reclassified: stale_epoch,
+        disposition: disp,
+        reason: reason
+    };
+    let pages: [[byte; up_to 4096]; up_to 1024] = structured_encode(rec);
+    if structured_publish(out_path, rec.schema_version, pages, []) == 0 {
+        return refused([112,117,98,108,105,115,104,32,102,97,105,108,101,100]);
+    }
+    return PagedApplicationExit { stdout: pages, stderr: [], exit_code: 0 };
+}
