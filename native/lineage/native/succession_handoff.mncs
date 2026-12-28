@@ -49,20 +49,52 @@ record LearnProducerReceipt {
     participant: [byte; up_to 128]
 }
 
-record AuthorityPin {
+record CentroidState {
+    nclasses: i64,
+    class_ids: [i64; 4],
+    counts: [i64; 4],
+    sums: [[i64; 4]; 4],
+    revision: i64,
+    ndim: i64
+}
+record Config { ndim: i64 }
+record TrainCounts { rows_seen: i64, rows_used: i64, rows_skipped: i64 }
+record LearnArtifactBody {
+    schema_version: [byte; up_to 64],
+    name: [byte; up_to 1024],
+    algorithm: [byte; up_to 256],
+    operator: i64,
+    scope: i64,
+    timescale: i64,
+    feature_names: [[byte; up_to 256]; up_to 3],
+    state: CentroidState,
+    dataset_digest: [byte; up_to 1024],
+    dataset_rows: u64,
+    config: Config,
+    train: TrainCounts,
+    revision: i64
+}
+record ArtifactExtra {
+    label_names: [[byte; up_to 4096]; up_to 1024],
+    classes: [[byte; up_to 4096]; up_to 1024],
+    metrics: [[byte; up_to 4096]; up_to 1024]
+}
+record Canonical { data: [[byte; up_to 4096]; up_to 1024] }
+
+record PromotionPin {
     schema_version: [byte; up_to 64],
     provider_id: [byte; up_to 256],
     policy_id: [byte; up_to 128],
     snapshot_digest: [byte; up_to 128],
     decision_digest: [byte; up_to 128],
-    source_sha256: [byte; up_to 128],
+    artifact_sha256: [byte; up_to 64],
+    dataset_digest: [byte; up_to 1024],
     outcome: [byte; up_to 32],
     eligible: [byte; up_to 32],
     coordination: [byte; up_to 32],
     freshness: [byte; up_to 32],
     participant: [byte; up_to 128],
     permitted_use: [byte; up_to 64],
-    dataset_digest: [byte; up_to 1024],
     observed_at: i64,
     valid_from: i64,
     valid_until: i64
@@ -156,16 +188,18 @@ fn inheritance_allowed(
     return ok;
 }
 
-// Separate permission to promote from permission to train:
-// permitted_use MUST be "promote", outcome "Proceed", fresh at eval_now, matching snapshot & participant.
+// Separate permission to promote from permission to train, AND bind exact artifact_sha256:
+// a promotion pin issued for Candidate A can NEVER qualify Candidate B under the same dataset.
 fn succession_pin_valid(
-    pin: AuthorityPin,
+    pin: PromotionPin,
+    expected_artifact_sha256: [byte; up_to 64],
     expected_dataset: [byte; up_to 1024],
     expected_participant: [byte; up_to 128],
     expected_snapshot: [byte; up_to 128],
     eval_now: i64
 ) -> (result: bool) {
-    if pin.provider_id.len == 0 || pin.policy_id.len == 0 || pin.decision_digest.len != 64 { return false; }
+    if pin.provider_id.len == 0 || pin.policy_id.len == 0 || pin.decision_digest.len != 64 || pin.artifact_sha256.len != 64 { return false; }
+    if pin.artifact_sha256 != expected_artifact_sha256 { return false; }
     if pin.outcome != [80,114,111,99,101,101,100] { return false; }
     if pin.eligible != [80,97,115,115] || pin.coordination != [80,97,115,115] || pin.freshness != [80,97,115,115] { return false; }
     if pin.permitted_use != [112,114,111,109,111,116,101] { return false; }
@@ -173,6 +207,45 @@ fn succession_pin_valid(
     if pin.snapshot_digest != expected_snapshot { return false; }
     if eval_now < pin.valid_from || eval_now >= pin.valid_until { return false; }
     return true;
+}
+
+fn canonical_pages(pages: [[byte; up_to 4096]; up_to 1024]) -> (result: [[byte; up_to 4096]; up_to 1024])
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    let all: ids.Stream = ids.put(ids.append(ids.put(ids.empty(), [123,34,100,97,116,97,34,58]), pages), [125]);
+    let doc: Canonical = structured_decode_project(all.parts[0..all.count], [], [123,34,100,97,116,97,34,58,123,34,97,115,99,105,105,95,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    return doc.data;
+}
+
+fn extend_pages(encoded: [[byte; up_to 4096]; up_to 1024], suffix: [byte; up_to 4096]) -> (result: ids.Stream)
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    let pages: [[byte; up_to 4096]; up_to 1024] = canonical_pages(encoded);
+    let last: u64 = pages.len - 1;
+    let tail: [byte; up_to 4096] = pages[last];
+    return ids.put(ids.put(ids.append(ids.empty(), pages[0..last]), tail[0..tail.len - 1]), suffix);
+}
+
+fn compute_artifact_file_sha256(art_path: [byte; up_to 1024]) -> (result: [byte; up_to 64])
+    capability records
+    effect structured_read authorized_by records
+    effect structured_write authorized_by records
+    effect sha256_digest authorized_by records
+{
+    let body: LearnArtifactBody = structured_read(art_path, [109,110,99,115,46,108,101,97,114,110,45,97,114,116,105,102,97,99,116,47,49]);
+    let extra: ArtifactExtra = structured_project(art_path, [109,110,99,115,46,108,101,97,114,110,45,97,114,116,105,102,97,99,116,47,49], [123,34,99,108,97,115,115,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,108,97,98,101,108,95,110,97,109,101,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,44,34,109,101,116,114,105,99,115,34,58,123,34,106,115,111,110,95,112,97,103,101,115,34,58,116,114,117,101,125,125]);
+    let enc_body: [[byte; up_to 4096]; up_to 1024] = structured_encode(body);
+    let a_s: ids.Stream = ids.append(extend_pages(enc_body, [44,34,99,108,97,115,115,101,115,34,58]), extra.classes);
+    let b_s: ids.Stream = ids.append(ids.put(a_s, [44,34,108,97,98,101,108,95,110,97,109,101,115,34,58]), extra.label_names);
+    let full_doc: ids.Stream = ids.put(ids.append(ids.put(b_s, [44,34,109,101,116,114,105,99,115,34,58]), extra.metrics), [125]);
+    if !full_doc.complete { return []; }
+    return ids.hex(sha256_pages(canonical_pages(full_doc.parts[0..full_doc.count])));
 }
 
 fn evaluate_succession_disposition(
@@ -229,9 +302,14 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
     let mh: ModelsHandoff = structured_read(mod_path, [109,110,99,115,46,109,111,100,101,108,115,46,108,101,97,114,110,45,104,97,110,100,111,102,102,47,49]);
     let lr: LearnProducerReceipt = structured_read(lrn_path, [109,110,99,115,46,108,101,97,114,110,46,112,114,111,100,117,99,101,114,45,114,101,99,101,105,112,116,47,49]);
 
-    // Cross-artifact consistency between Learn receipt and Models handoff.
-    if mh.artifact_sha256.len != 64 || lr.artifact_sha256 != mh.artifact_sha256 {
+    // Cross-artifact consistency AND independent on-disk artifact verification!
+    // Missing or altered model artifacts can NEVER be promoted.
+    if lr.artifact_path.len == 0 || mh.artifact_sha256.len != 64 || lr.artifact_sha256 != mh.artifact_sha256 {
         return refused([97,114,116,105,102,97,99,116,32,115,104,97,50,53,54,32,109,105,115,109,97,116,99,104]);
+    }
+    let actual_art_sha: [byte; up_to 64] = compute_artifact_file_sha256(lr.artifact_path);
+    if actual_art_sha.len != 64 || actual_art_sha != mh.artifact_sha256 {
+        return refused([97,114,116,105,102,97,99,116,32,99,111,110,116,101,110,116,32,109,105,115,109,97,116,99,104]);
     }
     if mh.dataset_digest != lr.dataset_digest || mh.revision != lr.revision || mh.assembly_status != 0 {
         return refused([104,97,110,100,111,102,102,32,99,111,110,115,105,115,116,101,110,99,121,32,102,97,105,108,101,100]);
@@ -301,8 +379,8 @@ fn main(ctx: ApplicationContext) -> (result: PagedApplicationExit)
         return PagedApplicationExit { stdout: pages0, stderr: [], exit_code: 0 };
     }
 
-    let pin: AuthorityPin = structured_read(pin_path, [109,110,99,115,46,114,105,103,104,116,115,46,97,117,116,104,111,114,105,116,121,45,112,105,110,47,49]);
-    let pin_ok: bool = succession_pin_valid(pin, mh.dataset_digest, req.participant, cur_snap, eval_now) &&
+    let pin: PromotionPin = structured_read(pin_path, [109,110,99,115,46,114,105,103,104,116,115,46,112,114,111,109,111,116,105,111,110,45,112,105,110,47,49]);
+    let pin_ok: bool = succession_pin_valid(pin, actual_art_sha, mh.dataset_digest, req.participant, cur_snap, eval_now) &&
         mh.authorization_status == [103,111,118,101,114,110,101,100,95,118,101,114,105,102,105,101,100] &&
         lr.admission_mode == [103,111,118,101,114,110,101,100];
     let disp: [byte; up_to 32] = evaluate_succession_disposition(req.target_status, req.protected_status, req.rollback_status, auth_indep, inherit_ok, true, pin_ok, stale_epoch);

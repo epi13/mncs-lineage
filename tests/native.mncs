@@ -42,26 +42,30 @@ test provider_methods() -> (result: TestResult) {
 }
 
 test succession_separates_learn_from_promote_and_enforces_expiry_revocation() -> (result: TestResult) {
-    let hex64: [byte; up_to 128] = [97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97];
+    let hex64a: [byte; up_to 64] = [97; 64];
+    let hex64b: [byte; up_to 64] = [98; 64];
+    let dec64: [byte; up_to 128] = [99; 64];
     let ds: [byte; up_to 1024] = [115,104,97,50,53,54,58,97];
     let part: [byte; up_to 128] = [97,103,101,110,116,45,49];
     let snap: [byte; up_to 128] = [115,110,97,112,45,49];
-    let base: sh.AuthorityPin = sh.AuthorityPin {
+    let base: sh.PromotionPin = sh.PromotionPin {
         schema_version: [109], provider_id: [112,114,111,118], policy_id: [112,111,108],
-        snapshot_digest: snap, decision_digest: hex64, source_sha256: hex64,
+        snapshot_digest: snap, decision_digest: dec64, artifact_sha256: hex64a,
+        dataset_digest: ds,
         outcome: [80,114,111,99,101,101,100], eligible: [80,97,115,115], coordination: [80,97,115,115], freshness: [80,97,115,115],
-        participant: part, permitted_use: [112,114,111,109,111,116,101], dataset_digest: ds,
+        participant: part, permitted_use: [112,114,111,109,111,116,101],
         observed_at: 1500, valid_from: 1000, valid_until: 2000
     };
-    let learn_only: sh.AuthorityPin = sh.AuthorityPin { ..base, permitted_use: [108,101,97,114,110] };
-    let revoked: sh.AuthorityPin = sh.AuthorityPin { ..base, outcome: [68,101,99,108,105,110,101] };
+    let learn_only: sh.PromotionPin = sh.PromotionPin { ..base, permitted_use: [108,101,97,114,110] };
+    let revoked: sh.PromotionPin = sh.PromotionPin { ..base, outcome: [68,101,99,108,105,110,101] };
     let ok: bool =
-        sh.succession_pin_valid(base, ds, part, snap, 1500) &&
-        !sh.succession_pin_valid(learn_only, ds, part, snap, 1500) &&
-        !sh.succession_pin_valid(base, ds, part, snap, 2000) &&
-        !sh.succession_pin_valid(base, ds, part, [115,110,97,112,45,50], 1500) &&
-        !sh.succession_pin_valid(revoked, ds, part, snap, 1500) &&
-        !sh.succession_pin_valid(base, ds, [97,103,101,110,116,45,50], snap, 1500);
+        sh.succession_pin_valid(base, hex64a, ds, part, snap, 1500) &&
+        !sh.succession_pin_valid(base, hex64b, ds, part, snap, 1500) &&
+        !sh.succession_pin_valid(learn_only, hex64a, ds, part, snap, 1500) &&
+        !sh.succession_pin_valid(base, hex64a, ds, part, snap, 2000) &&
+        !sh.succession_pin_valid(base, hex64a, ds, part, [115,110,97,112,45,50], 1500) &&
+        !sh.succession_pin_valid(revoked, hex64a, ds, part, snap, 1500) &&
+        !sh.succession_pin_valid(base, hex64a, ds, [97,103,101,110,116,45,50], snap, 1500);
     return from_assertion(equals_bool(true, ok, 3308));
 }
 
